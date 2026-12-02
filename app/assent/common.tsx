@@ -8,6 +8,11 @@ import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { ListChecks } from "lucide-react";
 
+// Rebuild the view after account, workspace, or current-revision changes.
+export function navigateFresh(path: string) {
+  window.location.assign(new URL(path, window.location.origin));
+}
+
 export async function api<T>(endpoint: string, body?: Record<string,unknown> | FormData): Promise<T> {
   const response = await fetch("/api/app" + endpoint, body === undefined ? {cache:"no-store"} : {
     method:"POST",

@@ -10,7 +10,7 @@ import { Textarea } from "@/components/ui/textarea";
 import { AttioCard, AttioGrid, AttioInline, AttioStack } from "@/src/neander-design-pack/attio/2.0.0/AttioLayouts";
 import type { Purchase } from "@/server/purchases";
 import { categories, currencies } from "@/server/validation";
-import { api, Choice, dataFrom, Message, TextField, useSubmit } from "./common";
+import { api, Choice, dataFrom, Message, navigateFresh, TextField, useSubmit } from "./common";
 
 export function PurchaseForm({workspace,purchase}: { workspace:string; purchase?:Purchase }) {
   const [currency,setCurrency] = useState(purchase?.currency ?? "USD");
@@ -30,7 +30,7 @@ export function PurchaseForm({workspace,purchase}: { workspace:string; purchase?
     if (remove) data.set("removeQuote","yes");
     void submit.run(async () => {
       const result = await api<{id:string}>(source + (purchase ? "/revise" : ""),data);
-      window.location.assign(base+"/requests/"+result.id);
+      navigateFresh(base+"/requests/"+result.id);
     });
   }
   return <AttioCard padding={5}>

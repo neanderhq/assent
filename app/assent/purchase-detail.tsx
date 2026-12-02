@@ -117,11 +117,11 @@ export function PurchaseDetail({path,details,member,poAuthority}:{
       <AttioStack gap={4}>
         <AttioInline><Status status={r.status}/><span className="text-muted-foreground">Revision {r.revision}</span>
           {r.po_number && <Badge variant="secondary">{poLabel(r.po_number)}</Badge>}</AttioInline>
-        <dl><AttioGrid columns={3} min={145}>
-          {facts.map(([label,value])=><div key={label}>
+        <AttioGrid columns={3} min={145}>
+          {facts.map(([label,value])=><dl key={label}>
             <dt className="text-muted-foreground">{label}</dt><dd className="font-medium assent-text">{value}</dd>
-          </div>)}
-        </AttioGrid></dl>
+          </dl>)}
+        </AttioGrid>
         <p className="text-muted-foreground">Routing rule · {r.route_reason}</p>
         <div><h2 className="text-sm font-semibold">Business reason</h2><p className="whitespace-pre-wrap assent-text">{r.reason}</p></div>
         {r.quote_name && <AttioInline><Button variant="outline" className="max-w-full h-auto min-h-9 whitespace-normal" asChild><a href={apiPath+"/quote/"+r.revision}><FileText aria-hidden="true"/><span className="assent-text">Download quote · {r.quote_name}</span></a></Button></AttioInline>}

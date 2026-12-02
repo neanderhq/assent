@@ -5,7 +5,7 @@ import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent } from "@/components/ui/card";
 import { ArrowRight, Plus } from "lucide-react";
-import { api, AuthSurface, dataFrom, Message, TextField, useSubmit } from "./common";
+import { api, AuthSurface, dataFrom, Message, navigateFresh, TextField, useSubmit } from "./common";
 
 export type Session = {email:string|null;workspaces:{id:string;name:string;role:string}[]};
 type Mode = "signin"|"signup"|"forgot"|"verify";
@@ -39,7 +39,7 @@ export function AccountEntry({returnTo,invite=false,initialMode="signin"}:{retur
       }
       const answer = await api<{verified:boolean;queued?:boolean}>("/auth/" + (mode === "verify" ? "resend" : mode),{email,password,returnTo});
       if (answer.verified) {
-        window.location.assign(returnTo);
+        navigateFresh(returnTo);
         return;
       }
       setVerification(answer.queued ? "Verification email queued. Open the link in your inbox, then sign in."
@@ -106,7 +106,7 @@ export function Workspaces({session}:{session:Session}) {
       const form = dataFrom(event);
       void submit.run(async () => {
         const data = await api<{id:string}>("/workspaces",{name:form.get("name"),displayName:form.get("displayName"),intent});
-        window.location.assign("/workspaces/"+data.id+"/settings");
+        navigateFresh("/workspaces/"+data.id+"/settings");
       });
     }}>
       <TextField id="workspace-name" name="name" label="Workspace name" required maxLength={100} autoComplete="organization"/>
@@ -121,7 +121,7 @@ export function Workspaces({session}:{session:Session}) {
       <Button type="button" variant="outline" onClick={()=>setCreating(true)}><Plus aria-hidden="true"/>New workspace</Button>
     </div>}
     <Button className="mt-4" variant="ghost" disabled={submit.busy} onClick={()=>void submit.run(async()=>{
-      await api("/auth/signout",{}); window.location.assign("/");
+      await api("/auth/signout",{}); navigateFresh("/");
     })}>Sign out</Button>
   </AuthSurface>;
 }
@@ -133,7 +133,7 @@ export function JoinWorkspace({token,email}:{token:string;email:string}) {
       const form = dataFrom(event);
       void submit.run(async () => {
         const data = await api<{id:string}>("/invite/"+token,{displayName:form.get("displayName")});
-        window.location.assign("/workspaces/"+data.id);
+        navigateFresh("/workspaces/"+data.id);
       });
     }}>
       <TextField id="join-name" name="displayName" label="Your name" required maxLength={80} autoComplete="name"/>

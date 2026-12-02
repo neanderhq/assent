@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import PDFDocument from "pdfkit";
+import { inspectUI } from "./ui-evidence.mjs";
 
 const people={
   admin:{email:"mina@assent.example",name:"Mina Sol",role:"Admin"},
@@ -13,6 +14,12 @@ const people={
 };
 const workspaceName="Juniper Signal · Atelier d’Ångström — 見積チーム";
 const password="Assent fixture only 2026!";
+const mobileViewport={width:375,height:812};
+const keyboardOnly=process.env.ASSENT_KEYBOARD==="1";
+async function activate(control) {
+  if (keyboardOnly) await control.press("Enter");
+  else await control.click();
+}
 const work="Team design licenses";
 const quoteName="Fieldnote Studio quote.pdf";
 const review=/purchase request needs your review/;
@@ -41,8 +48,16 @@ async function screenshot(page,name) {
 }
 
 async function roleChoice(page,name,value) {
-  await page.getByRole("combobox",{name,exact:true}).click();
-  await page.getByRole("option",{name:value,exact:true}).click();
+  const trigger=page.getByRole("combobox",{name,exact:true});
+  await activate(trigger);
+  const option=page.getByRole("option",{name:value,exact:true});
+  if (keyboardOnly) {
+    const label=await option.textContent();
+    // Radix Select supports typeahead and arrow-key focus in its popup.
+    await trigger.page().keyboard.type(label.trim()[0]);
+    if (!(await option.evaluate((element)=>document.activeElement===element))) await option.focus();
+    await trigger.page().keyboard.press("Enter");
+  } else await option.click();
 }
 
 async function filledQuote() {
@@ -64,21 +79,24 @@ async function post(page,route,origin,data) {
 async function signIn(page,person,secret=password) {
   await page.getByLabel("Work email").fill(person.email);
   await page.getByLabel("Password",{exact:true}).fill(secret);
-  await page.getByRole("button",{name:"Sign in",exact:true}).click();
+  await activate(page.getByRole("button",{name:"Sign in",exact:true}));
 }
 
-async function signUp(page,person,origin,ses,activation) {
+async function signUp(page,person,origin,ses,activation,onStage) {
   await page.goto(activation ?? origin);
-  await page.getByRole("button",{name:"Create account",exact:true}).click();
+  await activate(page.getByRole("button",{name:"Create account",exact:true}));
+  if(onStage) await onStage("account-create");
   await page.getByLabel("Work email").fill(person.email);
   await page.getByLabel("Password",{exact:true}).fill(password);
-  await page.getByRole("button",{name:"Create account",exact:true}).click();
+  await activate(page.getByRole("button",{name:"Create account",exact:true}));
   await expect(page.getByRole("heading",{name:"Check your email"})).toBeVisible();
+  if(onStage) await onStage("verification-pending");
   const message=await ses.mail(person.email,verify);
   await openFromMail(page,message,origin);
-  await page.getByRole("button",{name:"Verify email",exact:true}).click();
+  if(onStage) await onStage("verify-email");
+  await activate(page.getByRole("button",{name:"Verify email",exact:true}));
   await expect(page.getByRole("heading",{name:"Email verified"})).toBeVisible();
-  await page.getByRole("link",{name:"Continue to sign in"}).click();
+  await activate(page.getByRole("link",{name:"Continue to sign in"}));
   await signIn(page,person);
   return message;
 }
@@ -87,7 +105,7 @@ async function newWorkspace(page,name,person) {
   await expect(page.getByRole("heading",{name:"Create a workspace"})).toBeVisible();
   await page.getByLabel("Workspace name").fill(name);
   await page.getByLabel("Your name").fill(person.name);
-  await page.getByRole("button",{name:"Create workspace"}).click();
+  await activate(page.getByRole("button",{name:"Create workspace"}));
   await expect(page.getByRole("heading",{name:"Workspace settings"})).toBeVisible();
   await expect(page.getByRole("heading",{name:"People and invitations"})).toBeVisible();
   return pathOf(page).replace(/\/settings$/,"");
@@ -96,7 +114,7 @@ async function newWorkspace(page,name,person) {
 async function sendInvite(admin,person,ses) {
   await admin.getByLabel("Invitee work email").fill(person.email);
   await roleChoice(admin,"Role",person.role);
-  await admin.getByRole("button",{name:"Send invitation"}).click();
+  await activate(admin.getByRole("button",{name:"Send invitation"}));
   await expect(admin.getByText("Invitation queued.",{exact:true})).toBeVisible();
   return ses.mail(person.email,invite);
 }
@@ -104,15 +122,19 @@ async function sendInvite(admin,person,ses) {
 async function accept(page,person,workspace) {
   await expect(page.getByRole("heading",{name:"Accept workspace invitation"})).toBeVisible();
   await page.getByLabel("Your name").fill(person.name);
-  await page.getByRole("button",{name:"Join workspace"}).click();
+  await activate(page.getByRole("button",{name:"Join workspace"}));
   await expect(page).toHaveURL(new RegExp(workspace+"$"));
-  await expect(page.getByRole("button",{name:"New request",exact:true})).toBeVisible();
+  if (page.viewportSize()?.width > 720) {
+    await expect(page.getByRole("button",{name:"New request",exact:true})).toBeVisible();
+  } else {
+    await expect(page.getByRole("button",{name:"Open navigation"})).toBeVisible();
+  }
 }
 
 async function navigate(page,name) {
   const mobile=page.viewportSize()?.width<721;
-  if(mobile) await page.getByRole("button",{name:"Open navigation"}).click();
-  await page.getByRole("button",{name,exact:true}).click();
+  if(mobile) await activate(page.getByRole("button",{name:"Open navigation"}));
+  await activate(page.getByRole("button",{name,exact:true}));
 }
 
 async function enterRequest(page,{title=work,vendor="Fieldnote Studio",amount="1250.00",category="Software",quote}={}) {
@@ -127,15 +149,20 @@ async function enterRequest(page,{title=work,vendor="Fieldnote Studio",amount="1
   if(quote) await page.getByLabel("Quote (optional)").setInputFiles({name:quoteName,mimeType:"application/pdf",buffer:quote});
 }
 
-async function decide(page,outcome,reason) {
+async function decide(page,outcome,reason,onDialog) {
   const operation=outcome==="approved"?"Approve":"Reject";
   const trigger=page.getByRole("button",{name:operation+" request",exact:true});
   await trigger.focus();
   await page.keyboard.press("Enter");
   const dialog=page.getByRole("dialog");
   await expect(dialog).toBeVisible();
+  if(onDialog) await onDialog();
+  await page.keyboard.press("Escape");
+  await expect(trigger).toBeFocused();
+  await page.keyboard.press("Space");
+  await expect(dialog).toBeVisible();
   if(reason) await dialog.getByLabel("Reason for rejection").fill(reason);
-  await dialog.getByRole("button",{name:"Confirm "+(outcome==="approved"?"approval":"rejection")}).click();
+  await activate(dialog.getByRole("button",{name:"Confirm "+(outcome==="approved"?"approval":"rejection")}));
   await expect(page.getByText(outcome==="approved"?"Approved":"Rejected",{exact:true}).first()).toBeVisible();
 }
 
@@ -144,55 +171,84 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
   const contexts=[];
   const errors=[];
   const options=record ? {recordVideo:{dir:"test-results/recordings",size:{width:1440,height:900}}} : {};
-  async function actor(label,viewport={width:1440,height:900}) {
+  async function actor(label,viewport=process.env.ASSENT_MOBILE==="1" ? mobileViewport : {width:1440,height:900}) {
     const context=await browser.newContext({...options,baseURL:origin,viewport,acceptDownloads:true});
     contexts.push({label,context});
     const page=await context.newPage();
+    page.__assentStart=Date.now();
     page.on("pageerror",error=>errors.push(label+": "+error.message));
     return page;
   }
   const payloads={};
+  const chapters=[];
+  const clocks=new Map();
+  function mark(page,start,label){
+    const elapsed=(Date.now()-clocks.get(page))/1000;
+    if(start) return elapsed;
+    chapters.push({actor:contexts.find(({context})=>context===page.context()).label,title:label.name,start:label.start,end:elapsed});
+    return elapsed;
+  }
   try {
     const admin=await actor("01-admin");
     const employee=await actor("02-employee");
     const manager=await actor("03-manager");
     const finance=await actor("04-finance");
     const outsider=await actor("05-outsider");
+    for(const page of [admin,employee,manager,finance,outsider]) clocks.set(page,page.__assentStart);
+    const setupStart=mark(admin,true);
     await admin.goto(origin);
     await expect(admin.getByRole("heading",{name:"Sign in to Assent"})).toBeVisible();
     await screenshot(admin,"entry");
-    payloads.verification=await signUp(admin,people.admin,origin,ses);
+    await inspectUI(admin,"entry","anonymous");
+    payloads.verification=await signUp(admin,people.admin,origin,ses,undefined,(stage)=>inspectUI(admin,stage,"administrator"));
+    await expect(admin.getByRole("heading",{name:"Create a workspace"})).toBeVisible();
+    await inspectUI(admin,"workspace-create","administrator");
     const workspace=await newWorkspace(admin,workspaceName,people.admin);
     const invites={};
     for(const role of ["employee","manager","finance"]) invites[role]=await sendInvite(admin,people[role],ses);
     payloads.invitation=invites.employee;
+    mark(admin,false,{name:"Create a workspace and invite reviewers",start:setupStart});
+    const inviteStart=mark(employee,true);
     for(const [role,page] of [["employee",employee],["manager",manager],["finance",finance]]) {
       await signUp(page,people[role],origin,ses,action(invites[role]));
+      if(role==="employee"){
+        await expect(page.getByRole("heading",{name:"Accept workspace invitation"})).toBeVisible();
+        await inspectUI(page,"invite-accept","employee");
+      }
       await accept(page,people[role],workspace);
+      if(role==="employee"){await inspectUI(page,"empty-requests","employee");mark(employee,false,{name:"Join with an independent verified employee identity",start:inviteStart});}
     }
+    const policyStart=mark(admin,true);
     await admin.reload();
     await expect(admin.getByText(people.manager.name,{exact:true})).toBeVisible();
     await roleChoice(admin,"Default finance reviewer",people.finance.name);
     await admin.getByRole("checkbox",{name:"Hardware",exact:true}).check();
-    await admin.getByRole("button",{name:"Add currency threshold"}).click();
+    await activate(admin.getByRole("button",{name:"Add currency threshold"}));
     await admin.getByLabel("Threshold amount 1").fill("5000.00");
-    await admin.getByRole("button",{name:"Add department manager"}).click();
+    await activate(admin.getByRole("button",{name:"Add department manager"}));
     await admin.getByLabel("Department 1",{exact:true}).fill("Design");
     await roleChoice(admin,"Manager 1",people.manager.name);
-    await admin.getByRole("button",{name:"Save approval policy"}).click();
+    await activate(admin.getByRole("button",{name:"Save approval policy"}));
     await expect(admin.getByText("Approval policy saved.",{exact:true})).toBeVisible();
     await screenshot(admin,"settings");
+    await inspectUI(admin,"settings","administrator");
+    mark(admin,false,{name:"Configure manager and finance routing",start:policyStart});
     const quote=await filledQuote();
 
-    await enterRequest(employee,{amount:"1250.001",quote});
+    const intakeStart=mark(employee,true);
+    await enterRequest(employee,{quote});
     await screenshot(employee,"intake");
-    await employee.getByRole("button",{name:"Submit for approval"}).click();
+    await inspectUI(employee,"intake","employee");
+    await employee.getByLabel("Amount",{exact:true}).fill("1250.001");
+    await activate(employee.getByRole("button",{name:"Submit for approval"}));
     await expect(employee.getByRole("alert").filter({hasText:"Action needed"})).toContainText("Enter a positive amount");
     await expect(employee.getByLabel("Purchase title")).toHaveValue(work);
+    await inspectUI(employee,"intake-validation","employee");
     await employee.getByLabel("Amount",{exact:true}).fill("1250.00");
-    await employee.getByRole("button",{name:"Submit for approval"}).click();
+    await activate(employee.getByRole("button",{name:"Submit for approval"}));
     await expect(employee.getByRole("heading",{name:work})).toBeVisible();
     await expect(employee.getByText("Routing rule · Department manager for Design",{exact:true})).toBeVisible();
+    mark(employee,false,{name:"Submit a purchase and attach a private quote",start:intakeStart});
     const request=pathOf(employee);
     assert.ok(request.startsWith(workspace+"/requests/"));
     payloads.review=await ses.mail(people.manager.email,review);
@@ -208,28 +264,38 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     assert.equal((await post(employee,request+"/decision",origin,{revision:1,outcome:"approved"})).status(),403);
     assert.equal((await post(employee,workspace+"/policy",origin,{poAuthority:"external",financeReviewer:null,financeCategories:[],financeThresholds:[],departmentReviewers:[]})).status(),403);
 
+    const managerStart=mark(manager,true);
     await openFromMail(manager,payloads.review,origin);
     await expect(manager.getByRole("button",{name:"Approve request"})).toBeVisible();
     await screenshot(manager,"review");
+    await inspectUI(manager,"review","manager");
     assert.equal((await manager.request.get(attachment)).status(),200);
-    await decide(manager,"rejected","Use the annual price from the vendor.");
+    await decide(manager,"rejected","Use the annual price from the vendor.",()=>inspectUI(manager,"rejection-dialog","manager"));
+    mark(manager,false,{name:"Review the quote and reject revision 1",start:managerStart});
+    const firstRevisionStart=mark(employee,true);
     await employee.reload();
     await expect(employee.getByText("Use the annual price from the vendor.",{exact:true})).toBeVisible();
-    await employee.getByRole("link",{name:"Revise request",exact:true}).click();
+    await activate(employee.getByRole("link",{name:"Revise request",exact:true}));
     await employee.getByLabel("Amount",{exact:true}).fill("1400");
-    await employee.getByRole("button",{name:"Submit new revision"}).click();
+    await activate(employee.getByRole("button",{name:"Submit new revision"}));
     await expect(employee.getByText("Routing rule · Department manager for Design",{exact:true})).toBeVisible();
+    mark(employee,false,{name:"Submit the updated purchase as revision 2",start:firstRevisionStart});
+    const approveStart=mark(manager,true);
     await openFromMail(manager,await ses.mail(people.manager.email,review,1),origin);
     await decide(manager,"approved");
+    mark(manager,false,{name:"Approve the revised purchase",start:approveStart});
+    const reworkStart=mark(employee,true);
     await employee.reload();
     await expect(employee.getByText("Approved",{exact:true}).first()).toBeVisible();
 
-    await employee.getByRole("link",{name:"Revise request",exact:true}).click();
+    await activate(employee.getByRole("link",{name:"Revise request",exact:true}));
     await employee.getByLabel("Vendor",{exact:true}).fill("Fieldnote Studio International");
     await employee.getByLabel("Amount",{exact:true}).fill("5000");
-    await employee.getByRole("button",{name:"Submit new revision"}).click();
+    await activate(employee.getByRole("button",{name:"Submit new revision"}));
     await expect(employee.getByText("Routing rule · At or above the USD 5000.00 finance threshold",{exact:true})).toBeVisible();
     await expect(employee.getByText("Revision 3",{exact:true}).first()).toBeVisible();
+    mark(employee,false,{name:"Revise vendor and amount and route to Finance",start:reworkStart});
+    const financeStart=mark(finance,true);
     const financeMail=await ses.mail(people.finance.email,review);
     await openFromMail(finance,financeMail,origin);
     await expect(finance.getByRole("button",{name:"Approve request",exact:true})).toBeVisible();
@@ -243,10 +309,11 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     })).status,409);
     assert.equal((await post(finance,request+"/po",origin,{revision:3})).status(),409);
     await decide(finance,"approved");
-    await finance.getByRole("button",{name:"Issue purchase order",exact:true}).click();
+    await activate(finance.getByRole("button",{name:"Issue purchase order",exact:true}));
     await expect(finance.getByRole("dialog")).toBeVisible();
+    await inspectUI(finance,"issue-dialog","finance");
     const competingIssue=post(finance,request+"/po",origin,{revision:3});
-    await finance.getByRole("button",{name:"Issue PO",exact:true}).click();
+    await activate(finance.getByRole("button",{name:"Issue PO",exact:true}));
     const issue=await competingIssue;
     assert.equal(issue.status(),200);
     assert.deepEqual(await issue.json(),{number:1});
@@ -259,14 +326,17 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     assert.equal(pdf.subarray(0,5).toString(),"%PDF-");
     assert.equal((await employee.request.get(endpoint(request+"/po"))).status(),403);
     await screenshot(finance,"issued-order");
+    await inspectUI(finance,"issued-order","finance");
     const orderCount=await db.query("select count(*)::int as count from purchase_orders where request_id=$1",[request.split("/").at(-1)]);
     assert.equal(orderCount.rows[0].count,1);
     await navigate(finance,"Finance summary");
     await expect(finance.getByText("USD 5,000.00",{exact:true})).toBeVisible();
     await screenshot(finance,"finance");
+    await inspectUI(finance,"finance-summary","finance");
     const [csvDownload]=await Promise.all([finance.waitForEvent("download"),finance.getByRole("link",{name:"Export approved CSV",exact:true}).click()]);
     await csvDownload.saveAs("test-results/approved.csv");
     assert.match(await readFile("test-results/approved.csv","utf8"),/"Fieldnote Studio International","USD","5000.00".*"PO-000001"/);
+    mark(finance,false,{name:"Approve in Finance, issue one PO and export CSV",start:financeStart});
 
     await signUp(outsider,people.outsider,origin,ses);
     const foreign=await newWorkspace(outsider,"Cobalt Orchard",people.outsider);
@@ -277,11 +347,11 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     assert.equal((await post(employee,"/invite/"+new URL(action(invites.employee)).pathname.split("/").at(-1),origin,{displayName:"Repeated invite"})).status(),409);
 
     await roleChoice(admin,"Numbering authority","External accounting · CSV export");
-    await admin.getByRole("button",{name:"Save approval policy"}).click();
+    await activate(admin.getByRole("button",{name:"Save approval policy"}));
     await expect(admin.getByText("Approval policy saved.",{exact:true})).toBeVisible();
     await employee.goto(origin+workspace);
     await enterRequest(employee,{title:"New studio router",vendor:"=HYPERLINK(\"https://example.test\")",amount:"30",category:"Hardware"});
-    await employee.getByRole("button",{name:"Submit for approval"}).click();
+    await activate(employee.getByRole("button",{name:"Submit for approval"}));
     await expect(employee.getByText("Routing rule · Hardware is reviewed by finance",{exact:true})).toBeVisible();
     const external=pathOf(employee);
     await openFromMail(finance,await ses.mail(people.finance.email,review,1),origin);
@@ -291,11 +361,13 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     assert.match(await (await finance.request.get(endpoint(workspace+"/commitments/csv"))).text(),/"'=HYPERLINK/);
 
     await restart();
+    const restartStart=mark(finance,true);
     await finance.goto(origin+request);
     await expect(finance.getByRole("link",{name:"Download PO-000001",exact:true})).toBeVisible();
     await expect(finance.getByText("Use the annual price from the vendor.",{exact:true})).toBeVisible();
     assert.equal(sha(await (await employee.request.get(attachment)).body()),sha(quote));
     assert.equal(await (await finance.request.get(endpoint(request+"/po"))).body().then(sha),sha(pdf));
+    mark(finance,false,{name:"Reopen the order and audit after app and database restart",start:restartStart});
 
     await employee.setViewportSize({width:375,height:812});
     await employee.goto(origin+request);
@@ -313,19 +385,22 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
 
     const recovery=await actor("06-recovery", {width:375,height:812});
     await recovery.goto(origin);
-    await recovery.getByRole("button",{name:"Forgot password?"}).click();
+    await activate(recovery.getByRole("button",{name:"Forgot password?"}));
+    await inspectUI(recovery,"forgot-password","anonymous");
     await recovery.getByLabel("Work email").fill(people.employee.email);
-    await recovery.getByRole("button",{name:"Request reset"}).click();
+    await activate(recovery.getByRole("button",{name:"Request reset"}));
     await expect(recovery.getByRole("status")).toContainText("If this account exists");
     payloads.reset=await ses.mail(people.employee.email,reset);
     await openFromMail(recovery,payloads.reset,origin);
+    await expect(recovery.getByLabel("New password")).toBeVisible();
+    await inspectUI(recovery,"reset-password","employee");
     const change="Updated fixture passphrase 2026!";
     await recovery.getByLabel("New password").fill(change);
-    await recovery.getByRole("button",{name:"Reset password",exact:true}).click();
+    await activate(recovery.getByRole("button",{name:"Reset password",exact:true}));
     await expect(recovery.getByRole("heading",{name:"Password changed"})).toBeVisible();
     await openFromMail(recovery,payloads.reset,origin);
     await recovery.getByLabel("New password").fill(change);
-    await recovery.getByRole("button",{name:"Reset password",exact:true}).click();
+    await activate(recovery.getByRole("button",{name:"Reset password",exact:true}));
     await expect(recovery.getByRole("alert").filter({hasText:"Action needed"})).toContainText(/expired|already been used/);
 
     assert.deepEqual(errors,[]);
@@ -334,6 +409,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
       "private storage bytes and access","concurrent uniquely numbered order","spreadsheet-safe external export","app and PostgreSQL restart",
       "mobile layout and keyboard field order","native password reset and replay rejection",
     ]},null,2));
+    if(record) await writeFile("test-results/recordings/chapters.json",JSON.stringify(chapters,null,2));
     return {payloads,workspace,admin,recordings:contexts};
   } catch(error) {
     for(const {label,context} of contexts){

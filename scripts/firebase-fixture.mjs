@@ -18,3 +18,15 @@ export async function newFixtureTenant(host) {
   }
   throw new Error("Disposable Firebase Auth emulator failed to become ready.");
 }
+
+export async function seedFixtureIdentities(tenantId) {
+  const { initializeApp }=await import("firebase-admin/app");
+  const { getAuth }=await import("firebase-admin/auth");
+  const app=initializeApp({projectId:authProject},"assent-seed-fixtures");
+  const tenant=getAuth(app).tenantManager().authForTenant(tenantId);
+  const roles=[["admin","admin"],["employee","avery"],["manager","jordan"],["finance","morgan"]];
+  for(const [role,mail] of roles){
+    const email=mail+"@juniper.example";
+    await tenant.createUser({uid:"assent-fixture-"+role,email,password:"Assent seeded fixture only!",emailVerified:true});
+  }
+}

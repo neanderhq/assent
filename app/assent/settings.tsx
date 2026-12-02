@@ -134,7 +134,7 @@ const mailStatus:Record<string,string> = {
 function Notifications({settings,path,reload}:{settings:Settings;path:string;reload:()=>void}) {
   const submit = useSubmit();
   const [show,setShow] = useState(false);
-  return <AttioSection title="Email activity" description="Provider acceptance confirms handoff. It doesn’t confirm delivery to the inbox.">
+  return <AttioSection title="Email activity" description="Provider acceptance records handoff to the email service. Inbox delivery is a separate event.">
     <AttioCard><AttioStack gap={3}>
       <AttioInline>
         <Button variant="outline" aria-expanded={show} onClick={()=>setShow(!show)}>{show ? "Hide email activity" : "Show email activity"}</Button>

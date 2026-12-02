@@ -79,8 +79,24 @@ export async function GET(req: NextRequest, context: Context) {
   } catch (error) { return errorResponse(error); }
 }
 
+function bodyWithin(req: NextRequest, maximum: number) {
+  let length = 0;
+  const stream = req.body?.pipeThrough(new TransformStream<Uint8Array,Uint8Array>({
+    transform(chunk, controller) {
+      length += chunk.byteLength;
+      if (length > maximum) throw new AppError(413,"The submitted data is too large.");
+      controller.enqueue(chunk);
+    },
+  }));
+  return new Response(stream,{headers:{"Content-Type":req.headers.get("content-type") ?? ""}});
+}
+
+function jsonBody(req: NextRequest) {
+  return bodyWithin(req,64*1024).json();
+}
+
 async function purchaseForm(req: NextRequest) {
-  const form = await req.formData();
+  const form = await bodyWithin(req,quoteLimit+64*1024).formData();
   const quote = form.get("quote");
   return {
     input:requestInput.parse(Object.fromEntries(form)),
@@ -105,7 +121,7 @@ export async function POST(req: NextRequest, context: Context) {
         return response;
       }
       if (space === "signin" || space === "signup" || space === "resend") {
-        const input = z.object({email:emailAddress,password:space === "signup" ? password : z.string().min(1).max(128),returnTo:z.string().optional()}).parse(await req.json());
+        const input = z.object({email:emailAddress,password:space === "signup" ? password : z.string().min(1).max(128),returnTo:z.string().optional()}).parse(await jsonBody(req));
         const auth = await authenticate(space,input.email,input.password,input.returnTo);
         if (!auth.verified) {
           if (auth.key) drain(null);
@@ -116,7 +132,7 @@ export async function POST(req: NextRequest, context: Context) {
         return response;
       }
       if (space === "forgot") {
-        const input = z.object({email:emailAddress,returnTo:z.string().optional()}).parse(await req.json());
+        const input = z.object({email:emailAddress,returnTo:z.string().optional()}).parse(await jsonBody(req));
         const key = await resetEmail(input.email,input.returnTo);
         if (key) drain(null);
         return result({requested:true});
@@ -125,23 +141,23 @@ export async function POST(req: NextRequest, context: Context) {
         const input = z.discriminatedUnion("mode",[
           z.object({mode:z.literal("verifyEmail"),code:z.string().min(8).max(2048)}),
           z.object({mode:z.literal("resetPassword"),code:z.string().min(8).max(2048),password}),
-        ]).parse(await req.json());
+        ]).parse(await jsonBody(req));
         await applyEmailAction(input.mode,input.code,"password" in input ? input.password : undefined);
         return result({complete:true});
       }
     }
     const actor = await actorFor(req);
     if (section === "invite" && space && !page) {
-      const {displayName} = workspaceInput.pick({displayName:true}).parse(await req.json());
+      const {displayName} = workspaceInput.pick({displayName:true}).parse(await jsonBody(req));
       return result(await acceptInvite(actor,token.parse(space),displayName));
     }
     if (section !== "workspaces") throw missing();
     if (!space) {
-      const input = workspaceInput.extend({intent:identifier}).parse(await req.json());
+      const input = workspaceInput.extend({intent:identifier}).parse(await jsonBody(req));
       return result(await createWorkspace(actor,input,input.intent),201);
     }
     const id = identifier.parse(space);
-    if (page === "policy" && !item) return result(await updatePolicy(id,actor,policyInput.parse(await req.json())));
+    if (page === "policy" && !item) return result(await updatePolicy(id,actor,policyInput.parse(await jsonBody(req))));
     if (page === "mail" && !item) {
       requireRole(await membership(id,actor),"admin");
       drain(id);
@@ -150,7 +166,7 @@ export async function POST(req: NextRequest, context: Context) {
     if (page === "invites") {
       if (item && action === "revoke" && !part) return result(await revokeInvite(id,actor,identifier.parse(item)));
       if (!item) {
-        const saved = await sendInvite(id,actor,inviteInput.parse(await req.json()));
+        const saved = await sendInvite(id,actor,inviteInput.parse(await jsonBody(req)));
         drain(id);
         return result(saved,201);
       }
@@ -169,9 +185,9 @@ export async function POST(req: NextRequest, context: Context) {
         drain(id);
         return result(saved);
       }
-      if (action === "decision" && !part) return result(await decidePurchase(id,request,actor,decisionInput.parse(await req.json())));
+      if (action === "decision" && !part) return result(await decidePurchase(id,request,actor,decisionInput.parse(await jsonBody(req))));
       if (action === "po" && !part) {
-        const input = z.object({revision}).parse(await req.json());
+        const input = z.object({revision}).parse(await jsonBody(req));
         return result(await issueOrder(id,request,actor,input.revision));
       }
     }

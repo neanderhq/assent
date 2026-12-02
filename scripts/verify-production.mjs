@@ -2,16 +2,17 @@ import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { once } from "node:events";
-import { mkdir, writeFile, mkdtemp, rm } from "node:fs/promises";
+import { mkdir, writeFile, mkdtemp, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { chromium } from "@playwright/test";
+import { chromium, expect } from "@playwright/test";
 import pg from "pg";
 import { freePort,waitReady } from "./test-server.mjs";
 import { approvalJourney } from "./approval-journey.mjs";
-import { authProject,newFixtureTenant } from "./firebase-fixture.mjs";
+import { authProject,newFixtureTenant,seedFixtureIdentities } from "./firebase-fixture.mjs";
 import { captureMail,exerciseQueue } from "./mail-evidence.mjs";
 import { storageFixture } from "./gcs-fixture.mjs";
+import { finishUI, inspectUI } from "./ui-evidence.mjs";
 import { sesFixture } from "./ses-fixture.mjs";
 
 const fixture="assent-ci-"+randomUUID().slice(0,8);
@@ -123,10 +124,49 @@ try {
     await context.close();
     if(video) await video.saveAs("test-results/recordings/"+label+".webm");
   }
-  const databaseForSeed=process.env.NEANDER_TEMPLATE_TEST_DATABASE_URL ?? databaseUrl("127.0.0.1",hostPg);
-  for(let attempt=0;attempt<2;attempt++) execFileSync(process.execPath,["scripts/seed.mjs"],{
-    env:{...process.env,DATABASE_URL:databaseForSeed},stdio:"inherit",
-  });
+  const databaseForSeed=databaseUrl("127.0.0.1",hostPg);
+  const seed=()=>execFileSync(process.execPath,["scripts/seed.mjs"],{env:{...process.env,DATABASE_URL:databaseForSeed},stdio:"inherit"});
+  seed();
+  process.env.FIREBASE_AUTH_EMULATOR_HOST="127.0.0.1:"+authPort;
+  await seedFixtureIdentities(tenant);
+  const gallerySession=await browser.newContext({viewport:{width:1440,height:900}});
+  const gallery=await gallerySession.newPage();
+  await gallery.goto(origin);
+  await gallery.getByLabel("Work email").fill("avery@juniper.example");
+  await gallery.getByLabel("Password",{exact:true}).fill("Assent seeded fixture only!");
+  await gallery.getByRole("button",{name:"Sign in",exact:true}).click();
+  await gallery.getByRole("link",{name:/Juniper Signal/}).click();
+  await expect(gallery.getByText("Design collaboration licenses",{exact:true})).toBeVisible();
+  await gallery.screenshot({path:"test-results/seeded-requests.png",animations:"disabled"});
+  await inspectUI(gallery,"seeded-requests","employee");
+  await gallery.getByRole("button",{name:"Design collaboration licenses",exact:true}).click();
+  await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeVisible();
+  await inspectUI(gallery,"record-drawer","employee");
+  await gallery.getByRole("button",{name:"Open request",exact:true}).click();
+  await expect(gallery.getByRole("heading",{name:"Design collaboration licenses"})).toBeVisible();
+  await gallery.getByRole("link",{name:"Revise request",exact:true}).click();
+  await gallery.getByLabel("Purchase title").fill("Design collaboration licenses · revised");
+  await gallery.getByRole("button",{name:"Submit new revision"}).click();
+  await expect(gallery.getByRole("heading",{name:"Design collaboration licenses · revised"})).toBeVisible();
+  seed();
+  await gallery.reload();
+  await expect(gallery.getByRole("heading",{name:"Design collaboration licenses · revised"})).toBeVisible();
+  await gallerySession.close();
+  await finishUI();
+  if(process.env.ASSENT_REVIEW_DIR){
+    const output=process.env.ASSENT_REVIEW_DIR;
+    await mkdir(output,{recursive:true});
+    await writeFile(join(output,"launch.json"),JSON.stringify({
+      origin,firstUseWorkspace:space,seededWorkspace:"/workspaces/ac080000-0000-4000-a000-000000000001",
+      seedAccounts:["admin","avery","jordan","morgan"].map(name=>name+"@juniper.example"),
+      seedPassword:"Assent seeded fixture only!", run:"Local isolated fixtures only",
+    }));
+    console.log("The local review fixture is ready.");
+    for(let count=0;count<1200;count++){
+      try { await access(join(output,"release")); break; } catch {}
+      await new Promise(resolve=>setTimeout(resolve,500));
+    }
+  }
   console.log("PASS: built app, managed provider protocol fixtures, isolated PostgreSQL restart, native auth codes, multi-actor approval, private attachments, email, export and purchase order.");
 } catch(error) {
   if(appContainer) console.error(docker("logs",appContainer));

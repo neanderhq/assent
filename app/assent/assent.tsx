@@ -8,7 +8,7 @@ import { AttioCard, AttioGrid, AttioInline, AttioSection, AttioStack } from "@/s
 import type { Purchase } from "@/server/purchases";
 import type { Member } from "@/server/workspaces";
 import { AccountAction, AccountEntry, JoinWorkspace, safeDestination, Workspaces, type Session } from "./accounts";
-import { api, AuthSurface, formatAmount, formatDate, RetryState, useLoad } from "./common";
+import { api, AuthSurface, formatAmount, navigateFresh, RetryState, useLoad } from "./common";
 import { LoadPurchase, poLabel, PurchaseDetail, statusLabel } from "./purchase-detail";
 import { PurchaseForm } from "./purchase-form";
 import { SettingsPage } from "./settings";
@@ -23,7 +23,6 @@ function asRecord(request: Purchase): FrameworkRecord {
     amount:formatAmount(request.amount_minor,request.currency),
     department:request.department,
     reviewer:request.reviewer_name,
-    updated:formatDate(request.updated_at),
   };
   return {
     id:request.id,name:request.title,fields,
@@ -44,7 +43,7 @@ function asRecord(request: Purchase): FrameworkRecord {
 
 function collection(id:string,label:string,records:Purchase[],empty:string,icon:FrameworkObject["icon"]):FrameworkObject {
   return {
-    id,label,singular:"request",icon,color:id==="reviews" ? "purple" : id==="commitments" ? "cyan" : "blue",
+    id,label,singular:"Purchase",icon,color:id==="reviews" ? "purple" : id==="commitments" ? "cyan" : "blue",
     columns:[
       {key:"name",label:"Purchase",icon:"note",width:206,sortable:true},
       {key:"status",label:"Status",icon:"activity",width:145,sortable:true},
@@ -52,7 +51,6 @@ function collection(id:string,label:string,records:Purchase[],empty:string,icon:
       {key:"amount",label:"Amount",icon:"chart",width:155,align:"right"},
       {key:"department",label:"Department",icon:"folder",width:145,sortable:true},
       {key:"reviewer",label:"Reviewer",icon:"people",width:155},
-      {key:"updated",label:"Updated",icon:"clock",width:142},
     ],
     records:records.map(asRecord),
     emptyState:{title:empty,description:id==="requests" ? "Open New request to submit a purchase for approval." : "Matching requests will appear here."},
@@ -89,7 +87,7 @@ function WorkspaceApp({id,stage,request,session}:{id:string;stage:Stage;request?
   const review = requests.filter(r=>r.reviewer_id===member.id && r.status==="pending");
   const approved = requests.filter(r=>r.status==="approved");
   const visible = member.role==="admin" ? requests : own;
-  const objects = [collection("requests",member.role==="admin"?"Requests":"My requests",visible,"No purchase requests","note")];
+  const objects = [collection("requests","Requests",visible,"No purchase requests","note")];
   if (member.role==="manager" || member.role==="finance") objects.push(collection("reviews","Needs my review",review,"No requests need your review","task"));
   if (member.role==="finance") objects.push(collection("commitments","Commitments",approved,"No approved commitments yet","chart"));
   const pages:NonNullable<AttioFrameworkModel["pages"]> = [{
@@ -117,23 +115,25 @@ function WorkspaceApp({id,stage,request,session}:{id:string;stage:Stage;request?
           : <PurchaseDetail path={requestPath} details={details} member={member} poAuthority={poAuthority}/>}/>
     });
   }
+  const landing = member.role==="manager" || (member.role==="finance" && review.length)
+    ? "object:reviews" : member.role==="finance" ? "object:commitments" : "object:requests";
   const initialPage =
     stage==="new" ? "page:new" :
     stage==="settings" && member.role==="admin" ? "page:workspace-settings" :
-    stage==="detail" || stage==="edit" ? "page:purchase" : "object:requests";
+    stage==="detail" || stage==="edit" ? "page:purchase" : landing;
   const model:AttioFrameworkModel = {
     workspace:name,initials:name[0],workspaceId:id,workspaceColor:"var(--primary)", objects,pages,
     workspaces:session.workspaces.map(w=>({id:w.id,name:w.name,initials:w.name[0]})),
   };
   return <AttioFramework key={id+":"+stage+":"+request} initialPage={initialPage} model={model} actions={{
-    switchWorkspace:(next)=>window.location.assign("/workspaces/"+next),
-    openInviteMembers:member.role==="admin" ? ()=>window.location.assign(path+"/settings") : undefined,
+    switchWorkspace:(next)=>navigateFresh("/workspaces/"+next),
+    openInviteMembers:member.role==="admin" ? ()=>navigateFresh(path+"/settings") : undefined,
     recordAction:(_object,record,action)=>{
-      if (action==="custom:open-request") window.location.assign(path+"/requests/"+record);
+      if (action==="custom:open-request") navigateFresh(path+"/requests/"+record);
     },
     signOut:async()=>{
       await api("/auth/signout",{});
-      window.location.assign("/");
+      navigateFresh("/");
       return true;
     },
   }}/>;

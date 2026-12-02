@@ -9,7 +9,7 @@ function bucket() {
   const name = process.env.NEANDER_STORAGE_BUCKET;
   const projectId = process.env.GOOGLE_CLOUD_PROJECT;
   if (!name || !projectId) throw new AppError(503, "Private quote storage is unavailable. Try again shortly.");
-  return new Storage({ projectId }).bucket(name);
+  return new Storage({ projectId, retryOptions: { maxRetries: 2, totalTimeout: 20 } }).bucket(name);
 }
 
 export async function saveQuote(workspace: string, file: File): Promise<Quote> {

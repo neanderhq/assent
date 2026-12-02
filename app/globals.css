@@ -195,3 +195,14 @@
   .at-pack .at-workspace__menu-button,
   .at-pack .at-framework__icon-button { min-width: 44px; }
 }
+@media (max-width: 720px) {
+  .at-pack [data-slot=button][aria-label],
+  .at-pack [data-slot=select-trigger],
+  [data-slot=dialog-close] { min-width: 44px; }
+  [data-slot=dialog-close] { min-height: 44px; display: grid; place-items: center; }
+}
+@media (max-width: 640px) {
+  .at-pack .at-data-table .at-table tbody tr:not(.at-data-table__group):has(>td.at-data-table__select)>td[data-primary=true] { padding-right: 48px; }
+  .at-pack .at-data-table__select [data-slot=checkbox] { position: relative; }
+  .at-pack .at-data-table__select [data-slot=checkbox]::before { position: absolute; content: ""; inset: -14px; }
+}
