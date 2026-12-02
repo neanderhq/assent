@@ -1,0 +1,16 @@
+.git
+.neander-creation.json*
+.env
+.env.*
+!.env.example
+**/node_modules
+**/.next
+**/dist
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/*.tsbuildinfo
+
+playwright-report/
+test-results/
+artifacts/

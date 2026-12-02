@@ -1,0 +1,35 @@
+{
+  "name": "neander-app-starter",
+  "version": "1.0.0",
+  "private": true,
+  "packageManager": "pnpm@11.18.0",
+  "engines": {
+    "node": ">=24 <25"
+  },
+  "scripts": {
+    "dev": "next dev --hostname 127.0.0.1",
+    "build": "next build && node .neander/prepare-standalone.mjs",
+    "start": "node .next/standalone/server.js",
+    "check": "tsc --noEmit",
+    "lint": "eslint .",
+    "test": "node --test tests/*.test.mjs",
+    "test:policy": "python3 -m unittest discover -s tests -p \"test_*.py\"",
+    "verify": "pnpm check && pnpm lint && pnpm test && pnpm test:policy && pnpm build",
+    "test:production": "node scripts/verify-production.mjs"
+  },
+  "dependencies": {
+    "next": "16.4.6",
+    "react": "19.3.1",
+    "react-dom": "19.3.1"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.65.1",
+    "@types/node": "24.13.3",
+    "@types/react": "19.2.18",
+    "@types/react-dom": "19.2.7",
+    "eslint": "10.15.0",
+    "eslint-config-next": "16.4.6",
+    "typescript": "6.0.3"
+  },
+  "type": "module"
+}

@@ -1,0 +1,8 @@
+{
+  "slug": "neander-app-starter",
+  "name": "Neander App Starter",
+  "lifecycle": "starter",
+  "initialRepositoryVisibility": "private",
+  "deliveryAccepted": false,
+  "publicReleaseApproved": false
+}
