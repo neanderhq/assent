@@ -1,0 +1,31 @@
+contract_version: 1
+id: assent
+title: Assent
+description: |
+  Give your team one place to request and approve purchases.
+
+  - Collect a vendor, amount, department or cost center, purchase reason, and optional private quote.
+  - Route purchases by amount and category. Keep each approval or rejection with the revision it applies to.
+  - Export approved commitments or issue numbered purchase order PDFs when Assent owns numbering.
+category: Business & Productivity
+best_for: Digital teams of up to 200 people that approve spend before buying
+features:
+  - Purchase requests and protected quote attachments
+  - Configurable manager and finance routing
+  - Revision history and approval notifications
+  - Approved commitment exports and purchase order PDFs
+included:
+  - Assent application
+  - Database migrations
+  - Fictional verification data
+thumbnail: template/thumbnail.png
+screenshots:
+  - template/screenshots/intake.png
+  - template/screenshots/finance.png
+commands:
+  install: [pnpm, install, --frozen-lockfile]
+  check: [pnpm, run, check]
+  test: [pnpm, run, test]
+  verify: [pnpm, run, test:template]
+seed:
+  command: [pnpm, run, seed]

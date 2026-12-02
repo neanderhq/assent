@@ -1,0 +1,197 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+/* Include copied primitives when this stylesheet lives in app/ or src/. */
+@source "./components";
+@source "../components";
+
+@custom-variant dark (&:is(.dark *));
+
+@theme inline {
+  --font-sans: var(--font-body);
+  --font-heading: var(--font-heading-family);
+  --color-brand-accent: var(--brand-accent);
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-primary-hover: var(--primary-hover);
+  --color-primary-active: var(--primary-active);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-success: var(--success);
+  --color-success-foreground: var(--success-foreground);
+  --color-warning: var(--warning);
+  --color-warning-foreground: var(--warning-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * { @apply border-border outline-ring; }
+  body {
+    @apply bg-background text-foreground;
+    margin: 0;
+    font-family: var(--font-body);
+    font-size: var(--body-size);
+    line-height: var(--body-leading);
+    -webkit-font-smoothing: antialiased;
+  }
+  h1, h2, h3, h4 { font-family: var(--font-heading-family); font-weight: 600; letter-spacing: -0.025em; }
+  h1 { font-size: clamp(1.875rem, 4vw, 2.5rem); line-height: 1.15; }
+  h2 { font-size: 1.5rem; line-height: 1.25; }
+  h3 { font-size: 1.125rem; line-height: 1.4; }
+  button:not(:disabled), [role="button"]:not([aria-disabled="true"]) { cursor: pointer; }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation-duration: 0.01ms !important; transition-duration: 0.01ms !important; }
+  }
+}
+
+:root {
+  --brand-accent: #263274;
+  --background: #ffffff;
+  --foreground: #18181b;
+  --card: #ffffff;
+  --card-foreground: #18181b;
+  --popover: #ffffff;
+  --popover-foreground: #18181b;
+  --primary: #263274;
+  --primary-foreground: #ffffff;
+  --primary-hover: #222d68;
+  --primary-active: #1f295f;
+  --secondary: #f4f4f5;
+  --secondary-foreground: #18181b;
+  --muted: #f4f4f5;
+  --muted-foreground: #52525b;
+  --accent: #f4f4f5;
+  --accent-foreground: #18181b;
+  --border: #e4e4e7;
+  --input: #71717a;
+  --ring: #263274;
+  --sidebar: #fafafa;
+  --sidebar-foreground: #18181b;
+  --sidebar-primary: #263274;
+  --sidebar-primary-foreground: #ffffff;
+  --sidebar-accent: #f4f4f5;
+  --sidebar-accent-foreground: #18181b;
+  --sidebar-border: #e4e4e7;
+  --sidebar-ring: #263274;
+  --destructive: #d52525;
+  --destructive-foreground: #ffffff;
+  --success: #157f3c;
+  --success-foreground: #ffffff;
+  --warning: #b25209;
+  --warning-foreground: #ffffff;
+  --chart-1: #171717;
+  --chart-2: #404040;
+  --chart-3: #525252;
+  --chart-4: #737373;
+  --chart-5: #878787;
+  --font-body: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --font-heading-family: "Inter", ui-sans-serif, system-ui, sans-serif;
+  --radius: 0.5rem;
+  --body-size: 0.875rem;
+  --body-leading: 1.5;
+  --content-gap: 1rem;
+}
+.dark {
+  --brand-accent: #263274;
+  --background: #09090b;
+  --foreground: #fafafa;
+  --card: #18181b;
+  --card-foreground: #fafafa;
+  --popover: #18181b;
+  --popover-foreground: #fafafa;
+  --primary: #888eb3;
+  --primary-foreground: #000000;
+  --primary-hover: #9499bb;
+  --primary-active: #9da2c1;
+  --secondary: #27272a;
+  --secondary-foreground: #fafafa;
+  --muted: #27272a;
+  --muted-foreground: #a1a1aa;
+  --accent: #27272a;
+  --accent-foreground: #fafafa;
+  --border: #3f3f46;
+  --input: #74747d;
+  --ring: #888eb3;
+  --sidebar: #111113;
+  --sidebar-foreground: #fafafa;
+  --sidebar-primary: #888eb3;
+  --sidebar-primary-foreground: #000000;
+  --sidebar-accent: #27272a;
+  --sidebar-accent-foreground: #fafafa;
+  --sidebar-border: #3f3f46;
+  --sidebar-ring: #888eb3;
+  --destructive: #e66767;
+  --destructive-foreground: #000000;
+  --success: #50a06e;
+  --success-foreground: #000000;
+  --warning: #c77e46;
+  --warning-foreground: #000000;
+  --chart-1: #fafafa;
+  --chart-2: #d4d4d4;
+  --chart-3: #b3b3b3;
+  --chart-4: #929292;
+  --chart-5: #767676;
+}
+
+.assent-auth {
+  min-height: 100svh;
+  display: grid;
+  align-items: center;
+  justify-items: center;
+  padding: 28px 20px;
+}
+.assent-auth-inner { width: min(100%, 400px); }
+.assent-brand { display: inline-flex; gap: 10px; align-items: center; margin-bottom: 26px; font-weight: 700; font-size: 19px; letter-spacing: -0.03em; }
+.assent-mark { width: 36px; height: 36px; display: grid; place-items: center; background: var(--primary); color: var(--primary-foreground); border-radius: var(--radius); }
+.assent-auth-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
+.assent-auth-links button { padding-inline: 0; margin-right: 8px; }
+.assent-auth [data-slot=button], .assent-auth [data-slot=input] { min-height: 44px; }
+.assent-text { overflow-wrap: anywhere; }
+.assent-status-pending { background: var(--warning); color: var(--warning-foreground); }
+.assent-status-approved { background: var(--success); color: var(--success-foreground); }
+.assent-status-rejected { color: var(--destructive); }
+.assent-history { display: grid; gap: 12px; list-style: none; margin: 0; padding: 0; }
+.assent-rows { display: grid; gap: 0; margin: 0; padding: 0; list-style: none; }
+.assent-rows li { display: flex; flex-wrap: wrap; gap: 10px 16px; align-items: center; justify-content: space-between; padding: 12px 0; border-top: 1px solid var(--border); }
+.assent-rows li > div { min-width: 0; }
+@media (max-width: 720px) {
+  .at-pack [data-slot=button],
+  .at-pack [data-slot=input],
+  .at-pack [data-slot=select-trigger],
+  [data-slot=select-item],
+  .at-pack .at-nav-row,
+  .at-pack .at-workspace__menu-button { min-height: 44px; }
+  .at-pack .at-workspace__menu-button,
+  .at-pack .at-framework__icon-button { min-width: 44px; }
+}

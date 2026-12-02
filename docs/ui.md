@@ -1,0 +1,14 @@
+# Assent UI
+
+Assent uses the Neander shadcn foundation 1.0.0 and the Attio data workspace framework 2.0.0 reference pilot. Both came from Neander backend commit `ecbc9a66e92f53e465482161ff3635ad2ced45b2`. [Foundation metadata](../.neander/foundation.json) records the Assent accent and the generated contrast adjustment for dark mode.
+
+The data workspace pattern fits collections of purchase records, requester and reviewer queues, and a detailed record with revision history. Assent uses its own labels, fields and workspace policy. Linear’s issue workflow, Notion’s document canvas and the Scheduling framework target different daily work.
+
+- Keep the Attio shell, collection filters, navigation and record drawer on request collections.
+- Use the pack’s page and layout components for request creation, review, finance summary and workspace settings. Use source-owned shadcn controls where the pack has no matching component.
+- Use foundation components and the Assent mark for sign-in, account actions, workspace creation and invitation acceptance.
+- Keep review status legible without color. Use labeled controls, predictable keyboard focus and visible validation. Check long text and narrow mobile widths across account setup, purchase intake, decision, sample finance actions and export.
+- Exercise role access and state transitions through the built app. Use only reviewed fictional Assent captures in the template gallery.
+
+[Framework source](../src/neander-design-pack/attio/2.0.0/AttioFramework.tsx)  
+[Foundation primitives](../components/ui/)

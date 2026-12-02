@@ -1,31 +1,145 @@
-import assert from 'node:assert/strict';
-import { execFileSync,spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { chromium } from '@playwright/test';
-import { freePort,waitReady } from './test-server.mjs';
-import project from '../project.json' with { type:'json' };
-const image=process.env.NEANDER_TEMPLATE_IMAGE||'neander-app-starter:ci';
-const name='starter-check-'+randomUUID(),port=await freePort(),origin=`http://127.0.0.1:${port}`;
-let browser;
-try {
-  execFileSync('docker',['run','--detach','--name',name,'--publish',`127.0.0.1:${port}:8080`,image],{stdio:'pipe'});
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, writeFile, mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium } from "@playwright/test";
+import pg from "pg";
+import { freePort,waitReady } from "./test-server.mjs";
+import { approvalJourney } from "./approval-journey.mjs";
+import { authProject,newFixtureTenant } from "./firebase-fixture.mjs";
+import { captureMail,exerciseQueue } from "./mail-evidence.mjs";
+import { storageFixture } from "./gcs-fixture.mjs";
+import { sesFixture } from "./ses-fixture.mjs";
+
+const fixture="assent-ci-"+randomUUID().slice(0,8);
+const docker=(...args)=>execFileSync("docker",args,{stdio:["ignore","pipe","pipe"]}).toString().trim();
+const local=process.env.ASSENT_TEST_LOCAL==="1";
+const host=local || process.platform==="linux" ? "127.0.0.1" : "host.docker.internal";
+const workspace=await mkdtemp(join(tmpdir(),"assent-verification-"));
+const containerNames=[];
+const testPassword="assent_local_fixture";
+const databaseUrl=(at,port)=>"postgresql://assent:"+testPassword+"@"+at+":"+port+"/assent";
+const port=await freePort();
+const origin="http://127.0.0.1:"+port;
+const image=process.env.NEANDER_TEMPLATE_IMAGE || "assent:ci";
+let app,appContainer,emulator,db,browser,ses,storage;
+let postgres,hostPg,authPort,gcsPort;
+
+function startContainer(part,args) {
+  const name=fixture+"-"+part;
+  docker("run","--detach","--name",name,...args);
+  if(!containerNames.includes(name))containerNames.push(name);
+  return name;
+}
+
+async function until(operation,message) {
+  for(let count=0;count<100;count++) {
+    try { const result=await operation(); if(result) return result; } catch {}
+    await new Promise(resolve=>setTimeout(resolve,150));
+  }
+  throw new Error(message);
+}
+
+async function stopProcess(child) {
+  if(!child || child.exitCode!==null || child.signalCode) return;
+  const finished=once(child,"exit");
+  child.kill();
+  await Promise.race([finished,new Promise(resolve=>setTimeout(resolve,1500).unref())]);
+}
+
+async function startApp(environment) {
+  if(local) {
+    app=spawn(process.execPath,[".next/standalone/server.js"],{env:{...process.env,...environment},stdio:"inherit"});
+  } else if(process.platform==="linux") {
+    appContainer=startContainer("app",["--network","host",...Object.entries(environment).flatMap(([key,value])=>["--env",key+"="+value]),image]);
+  } else {
+    appContainer=startContainer("app",["--publish","127.0.0.1:"+port+":8080",
+      ...Object.entries({...environment,PORT:"8080",HOSTNAME:"0.0.0.0"}).flatMap(([key,value])=>["--env",key+"="+value]),image]);
+  }
   await waitReady(origin);
-  const response=await fetch(origin+'/api/health');assert.deepEqual(await response.json(),{status:'ok'});
-  assert.equal((await fetch(origin+'/api/missing')).status,404);
-  browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];
-  page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(origin,{waitUntil:'networkidle'});
-  assert.equal(await page.title(),project.name);await page.getByRole('heading',{name:'Ready to build.'}).waitFor();
-  const assets=await page.locator('script[src]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('src')));
-  assert.ok(assets.some(s=>s.startsWith('/_next/static/')));
-  for(const asset of assets){const r=await fetch(new URL(asset,origin));assert.equal(r.status,200);}
-  mkdirSync('test-results',{recursive:true});await page.screenshot({path:'test-results/desktop.png',fullPage:true});
-  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  await page.screenshot({path:'test-results/mobile.png',fullPage:true});assert.deepEqual(errors,[]);
-  execFileSync('docker',['restart',name],{stdio:'pipe'});await waitReady(origin);await page.reload();await page.getByRole('heading',{name:'Ready to build.'}).waitFor();
-  console.log('PASS: built-container health/404, rendered shell, static JS, restart and mobile-width smoke. Product features are not implemented or certified.');
+}
+async function stopApp() {
+  if(app) await stopProcess(app);
+  app=undefined;
+  if(appContainer) docker("rm","--force",appContainer);
+  appContainer=undefined;
+}
+
+try {
+  await mkdir("test-results",{recursive:true});
+  hostPg=await freePort();
+  postgres=startContainer("db",["--publish","127.0.0.1:"+hostPg+":5432","--env","POSTGRES_USER=assent","--env","POSTGRES_PASSWORD="+testPassword,
+    "--env","POSTGRES_DB=assent","postgres:16-alpine"]);
+  db=new pg.Pool({connectionString:databaseUrl("127.0.0.1",hostPg),connectionTimeoutMillis:1000});
+  await until(()=>db.query("select 1"),"Postgres failed to start.");
+  assert.equal((await db.query("select to_regclass('public.workspaces') as name")).rows[0].name,null);
+  execFileSync(process.execPath,[".neander/migrate.mjs"],{env:{...process.env,DATABASE_URL:databaseUrl("127.0.0.1",hostPg)},stdio:"inherit"});
+  const gcs=startContainer("storage",["--publish","127.0.0.1::4443","fsouza/fake-gcs-server:1.54.0","-scheme","http","-backend","memory"]);
+  gcsPort=docker("port",gcs,"4443/tcp").split(":").at(-1);
+  await until(async()=>{
+    const response=await fetch("http://127.0.0.1:"+gcsPort+"/storage/v1/b?project="+authProject,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:"assent-fixture-bucket"})});
+    return response.ok;
+  },"Private GCS protocol fixture failed to start.");
+  storage=await storageFixture(gcsPort);
+  authPort=await freePort();
+  const config=join(workspace,"firebase.json");
+  await writeFile(config,JSON.stringify({emulators:{auth:{host:"0.0.0.0",port:authPort},hub:{port:await freePort()},logging:{port:await freePort()},singleProjectMode:true,ui:{enabled:false}}}));
+  const firebase=process.env.ASSENT_FIREBASE_COMMAND || "firebase";
+  emulator=spawn(firebase,["emulators:start","--only","auth","--project",authProject,"--config",config],{cwd:workspace,stdio:"ignore"});
+  let authError;
+  emulator.on("error",error=>{authError=error;});
+  const tenant=await newFixtureTenant("127.0.0.1:"+authPort).catch(error=>{throw authError ?? error;});
+  ses=await sesFixture();
+  const environment={
+    NODE_ENV:"production",HOSTNAME:local?"127.0.0.1":"0.0.0.0",PORT:String(port),
+    APP_ORIGIN:origin,DATABASE_URL:databaseUrl(host,hostPg),ASSENT_OUTBOX_SECRET:"only for this disposable automated verification",
+    FIREBASE_AUTH_EMULATOR_HOST:host+":"+authPort,NEANDER_AUTH_PROJECT_ID:authProject,NEANDER_AUTH_TENANT_ID:tenant,
+    NEANDER_AUTH_API_KEY:authProject,NEANDER_AUTH_DOMAIN:authProject+".firebaseapp.com",
+    GOOGLE_CLOUD_PROJECT:authProject,NEANDER_STORAGE_BUCKET:"assent-fixture-bucket",
+    STORAGE_EMULATOR_HOST:"http://"+host+":"+storage.port,AWS_ENDPOINT_URL:ses.endpoint.replace("127.0.0.1",host),
+    AWS_REGION:"us-east-1",AWS_ACCESS_KEY_ID:"assent-fixture",AWS_SECRET_ACCESS_KEY:"assent-fixture",
+    NEANDER_EMAIL_FROM:"assent@sender.example",AWS_SES_CONFIGURATION_SET:"assent-test",
+  };
+  await startApp(environment);
+  assert.deepEqual(await (await fetch(origin+"/api/health")).json(),{status:"ok"});
+  assert.equal((await fetch(origin+"/api/missing")).status,404);
+  browser=await chromium.launch({headless:true});
+  const {payloads,workspace:space,admin,recordings}=await approvalJourney({browser,origin,ses,db,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
+    await stopApp();
+    await db.end();
+    docker("restart",postgres);
+    db=new pg.Pool({connectionString:databaseUrl("127.0.0.1",hostPg),connectionTimeoutMillis:1000});
+    await until(()=>db.query("select 1"),"Postgres did not restart.");
+    await startApp(environment);
+  }});
+  // The journey receives the original pool and completes its query assertions before restart.
+  await exerciseQueue({db,workspace:space,admin,ses,origin});
+  await captureMail(browser,payloads,origin);
+  for(const {label,context} of recordings){
+    const video=context.pages()[0]?.video();
+    await context.close();
+    if(video) await video.saveAs("test-results/recordings/"+label+".webm");
+  }
+  const databaseForSeed=process.env.NEANDER_TEMPLATE_TEST_DATABASE_URL ?? databaseUrl("127.0.0.1",hostPg);
+  for(let attempt=0;attempt<2;attempt++) execFileSync(process.execPath,["scripts/seed.mjs"],{
+    env:{...process.env,DATABASE_URL:databaseForSeed},stdio:"inherit",
+  });
+  console.log("PASS: built app, managed provider protocol fixtures, isolated PostgreSQL restart, native auth codes, multi-actor approval, private attachments, email, export and purchase order.");
+} catch(error) {
+  if(appContainer) console.error(docker("logs",appContainer));
+  throw error;
 } finally {
-  await browser?.close();const result=spawnSync('docker',['rm','--force',name],{stdio:'pipe'});
-  if(result.status!==0)throw new Error('Container cleanup failed: '+name);
+  await browser?.close();
+  await db?.end();
+  ses?.close();
+  storage?.close();
+  await stopProcess(app);
+  await stopProcess(emulator);
+  for(const name of containerNames.reverse()) {
+    try { docker("rm","--force",name); } catch {}
+  }
+  await rm(workspace,{recursive:true,force:true});
 }
