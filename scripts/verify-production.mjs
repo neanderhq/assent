@@ -69,6 +69,38 @@ async function stopApp() {
   appContainer=undefined;
 }
 
+async function verifyCredentialRecovery() {
+  const email="assent-credential-recovery@example.test";
+  const accountRequest=(action)=>fetch(origin+"/api/app/auth/"+action,{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({email,password:"Fictional credential recovery ABC1!"}),
+  });
+  const outbox=()=>db.query("select kind,status from outbox where recipient=$1",[email]);
+  identity.setMetadataDenied(true);
+  try {
+    const unavailable=await accountRequest("signup");
+    assert.equal(unavailable.status,503);
+    assert.deepEqual(await unavailable.json(),{
+      error:"The account email could not be prepared. Try again shortly.",
+    });
+    assert.equal(identity.accountLinkRequests,0);
+    assert.deepEqual((await outbox()).rows,[]);
+    assert.deepEqual(ses.received,[]);
+  } finally {
+    identity.setMetadataDenied(false);
+  }
+  const resend=await accountRequest("resend");
+  assert.equal(resend.status,200);
+  assert.deepEqual(await resend.json(),{verified:false,queued:true});
+  await ses.mail(email,/Verify your Assent email address/);
+  await until(async()=>{
+    const {rows}=await outbox();
+    return rows.length===1 && rows[0].kind==="verify" && rows[0].status==="accepted";
+  },"The recovered verification did not reach one provider-accepted outbox row.");
+  assert.equal(identity.accountLinkRequests,1);
+  assert.equal(ses.received.length,1);
+}
+
 try {
   await mkdir("test-results",{recursive:true});
   hostPg=await freePort();
@@ -110,6 +142,7 @@ try {
   await startApp(environment);
   assert.deepEqual(await (await fetch(origin+"/api/health")).json(),{status:"ok"});
   assert.equal((await fetch(origin+"/api/missing")).status,404);
+  await verifyCredentialRecovery();
   browser=await chromium.launch({headless:true});
   const {payloads,workspace:space,admin,recordings}=await approvalJourney({browser,origin,ses,db,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
     await stopApp();

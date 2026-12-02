@@ -6,6 +6,8 @@ export const authProject="demo-assent";
 
 export async function authFixture(port,tenant) {
   const generatedActions=new Set();
+  let deniedMetadata=false;
+  let accountLinkRequests=0;
   const endpoint="/cloud/auth/account-link";
   const json=(response,status,value)=>response.writeHead(status,{"Content-Type":"application/json"}).end(JSON.stringify(value));
   const expires=Math.floor(Date.now()/1000)+3600;
@@ -25,13 +27,16 @@ export async function authFixture(port,tenant) {
     const url=new URL(request.url,"http://"+request.headers.host);
     if (url.pathname==="/computeMetadata/v1/instance/service-accounts/default/identity") {
       const audience=url.searchParams.get("audience");
-      if (request.headers["metadata-flavor"]!=="Google" || audience!==url.origin+endpoint) return response.writeHead(403).end();
+      if (deniedMetadata || request.headers["metadata-flavor"]!=="Google" || audience!==url.origin+endpoint) {
+        return response.writeHead(403,{"Metadata-Flavor":"Google"}).end();
+      }
       return response.writeHead(200,{"Metadata-Flavor":"Google"}).end(workloadToken(url.host));
     }
     if (url.pathname.endsWith(":sendOobCode")) {
       return json(response,403,{error:{message:"PERMISSION_DENIED"}});
     }
     if (url.pathname!==endpoint) return forward();
+    accountLinkRequests++;
     try {
       if (request.method!=="POST" || request.headers.authorization!=="Bearer "+workloadToken(url.host)) {
         return json(response,401,{status:"denied"});
@@ -62,7 +67,12 @@ export async function authFixture(port,tenant) {
   });
   proxy.listen(0,"0.0.0.0");
   await once(proxy,"listening");
-  return {port:proxy.address().port,generatedActions,close:()=>proxy.close()};
+  return {
+    port:proxy.address().port,generatedActions,
+    setMetadataDenied(value) { deniedMetadata=value; },
+    get accountLinkRequests() { return accountLinkRequests; },
+    close:()=>proxy.close(),
+  };
 }
 
 export async function newFixtureTenant(host) {

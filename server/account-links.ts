@@ -4,8 +4,8 @@ import { AppError } from "./errors";
 
 const cloudScope = "https://www.googleapis.com/auth/cloud-platform";
 const accountLinkPath = "/cloud/auth/account-link";
-const mintDeadlineMs = 10_000;
-const iamTransport = { timeout: 7_000, retryConfig: { retry: 0 } };
+const mintDeadlineMs = 12_000;
+const iamTransport = { timeout: 10_000, retryConfig: { retry: 0 } };
 const invalid = () => new AppError(503, "The account email could not be prepared. Try again shortly.");
 type WorkloadClient = { audience: string; client: Promise<IdTokenClient>; mint?: Promise<Headers> };
 let cachedClient: WorkloadClient | undefined;
