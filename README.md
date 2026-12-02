@@ -17,7 +17,7 @@ Use normal Neander preview and Publish. [The Compose recipe](.neander/compose.ya
 
 Verification and reset mail require the managed account-link URL. Assent authenticates to it using the preview service account or the published Cloud Run identity. Google issues and redeems the code. Assent renders both versions of the email and sends through its existing outbox.
 
-The startup probe at `/api/ready` returns 503 until PostgreSQL can answer a query against the required Drizzle migration and application tables. The separate `/api/health` endpoint reports process liveness.
+The capability probe at `/api/ready` returns 503 until PostgreSQL can answer a query against the required Drizzle migration and application tables. The separate `/api/health` endpoint reports process liveness. The root probe checks the app entry at `/`.
 
 The [Drizzle migration](drizzle/0000_assent.sql) defines workspaces, memberships, approvals by revision, purchase orders, sessions and the delivery outbox. Provider acceptance means SES accepted the message for delivery. A known throttling response may be retried with the same payload. An uncertain acknowledgement is recorded for inspection in the workspace’s **Email activity**.
 

@@ -19,7 +19,6 @@ x-neander:
     service: web
     port: 8080
     root_probe: /
-    startup_probe: /api/ready
   environment:
     - service: web
       name: NEANDER_AUTH_ACCOUNT_LINK_URL
@@ -45,4 +44,6 @@ x-neander:
       generator: opaque-random
   probes:
     - path: /api/health
+      success_status_range: 2xx
+    - path: /api/ready
       success_status_range: 2xx
