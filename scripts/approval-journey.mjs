@@ -12,7 +12,8 @@ const people={
   finance:{email:"morgan@assent.example",name:"Morgan Reyes",role:"Finance"},
   outsider:{email:"casey@assent.example",name:"Casey Lin",role:"Admin"},
 };
-const workspaceName="Juniper Signal · Atelier d’Ångström — 見積チーム";
+const workspaceName="Juniper Signal · Atelier d’Ångström — 見積チーム & <Research>";
+const pauseRecording=()=>process.env.ASSENT_RECORD==="1" ? new Promise(resolve=>setTimeout(resolve,900)) : Promise.resolve();
 const password="Assent fixture only 2026!";
 const mobileViewport={width:375,height:812};
 const keyboardOnly=process.env.ASSENT_KEYBOARD==="1";
@@ -90,12 +91,14 @@ async function signUp(page,person,origin,ses,activation,onStage) {
   await page.getByLabel("Password",{exact:true}).fill(password);
   await activate(page.getByRole("button",{name:"Create account",exact:true}));
   await expect(page.getByRole("heading",{name:"Check your email"})).toBeVisible();
+  await pauseRecording();
   if(onStage) await onStage("verification-pending");
   const message=await ses.mail(person.email,verify);
   await openFromMail(page,message,origin);
   if(onStage) await onStage("verify-email");
   await activate(page.getByRole("button",{name:"Verify email",exact:true}));
   await expect(page.getByRole("heading",{name:"Email verified"})).toBeVisible();
+  await pauseRecording();
   await activate(page.getByRole("link",{name:"Continue to sign in"}));
   await signIn(page,person);
   return message;
@@ -108,6 +111,7 @@ async function newWorkspace(page,name,person) {
   await activate(page.getByRole("button",{name:"Create workspace"}));
   await expect(page.getByRole("heading",{name:"Workspace settings"})).toBeVisible();
   await expect(page.getByRole("heading",{name:"People and invitations"})).toBeVisible();
+  await pauseRecording();
   return pathOf(page).replace(/\/settings$/,"");
 }
 
@@ -162,8 +166,10 @@ async function decide(page,outcome,reason,onDialog) {
   await page.keyboard.press("Space");
   await expect(dialog).toBeVisible();
   if(reason) await dialog.getByLabel("Reason for rejection").fill(reason);
+  await pauseRecording();
   await activate(dialog.getByRole("button",{name:"Confirm "+(outcome==="approved"?"approval":"rejection")}));
   await expect(page.getByText(outcome==="approved"?"Approved":"Rejected",{exact:true}).first()).toBeVisible();
+  await pauseRecording();
 }
 
 export async function approvalJourney({browser,origin,ses,db,restart,record=false}) {
@@ -199,6 +205,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     await admin.goto(origin);
     await expect(admin.getByRole("heading",{name:"Sign in to Assent"})).toBeVisible();
     await screenshot(admin,"entry");
+    await pauseRecording();
     await inspectUI(admin,"entry","anonymous");
     payloads.verification=await signUp(admin,people.admin,origin,ses,undefined,(stage)=>inspectUI(admin,stage,"administrator"));
     await expect(admin.getByRole("heading",{name:"Create a workspace"})).toBeVisible();
@@ -207,6 +214,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     const invites={};
     for(const role of ["employee","manager","finance"]) invites[role]=await sendInvite(admin,people[role],ses);
     payloads.invitation=invites.employee;
+    await pauseRecording();
     mark(admin,false,{name:"Create a workspace and invite reviewers",start:setupStart});
     const inviteStart=mark(employee,true);
     for(const [role,page] of [["employee",employee],["manager",manager],["finance",finance]]) {
@@ -216,7 +224,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
         await inspectUI(page,"invite-accept","employee");
       }
       await accept(page,people[role],workspace);
-      if(role==="employee"){await inspectUI(page,"empty-requests","employee");mark(employee,false,{name:"Join with an independent verified employee identity",start:inviteStart});}
+      if(role==="employee"){await pauseRecording();await inspectUI(page,"empty-requests","employee");mark(employee,false,{name:"Join with an independent verified employee identity",start:inviteStart});}
     }
     const policyStart=mark(admin,true);
     await admin.reload();
@@ -231,6 +239,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     await activate(admin.getByRole("button",{name:"Save approval policy"}));
     await expect(admin.getByText("Approval policy saved.",{exact:true})).toBeVisible();
     await screenshot(admin,"settings");
+    await pauseRecording();
     await inspectUI(admin,"settings","administrator");
     mark(admin,false,{name:"Configure manager and finance routing",start:policyStart});
     const quote=await filledQuote();
@@ -238,6 +247,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     const intakeStart=mark(employee,true);
     await enterRequest(employee,{quote});
     await screenshot(employee,"intake");
+    await pauseRecording();
     await inspectUI(employee,"intake","employee");
     await employee.getByLabel("Amount",{exact:true}).fill("1250.001");
     await activate(employee.getByRole("button",{name:"Submit for approval"}));
@@ -268,6 +278,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     await openFromMail(manager,payloads.review,origin);
     await expect(manager.getByRole("button",{name:"Approve request"})).toBeVisible();
     await screenshot(manager,"review");
+    await pauseRecording();
     await inspectUI(manager,"review","manager");
     assert.equal((await manager.request.get(attachment)).status(),200);
     await decide(manager,"rejected","Use the annual price from the vendor.",()=>inspectUI(manager,"rejection-dialog","manager"));
@@ -324,14 +335,18 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     await pdfDownload.saveAs("test-results/PO-000001.pdf");
     const pdf=await readFile("test-results/PO-000001.pdf");
     assert.equal(pdf.subarray(0,5).toString(),"%PDF-");
+    assert.match(pdf.toString("latin1"),/\/FontFile2/);
+    assert.match(pdf.toString("latin1"),/\/ToUnicode/);
     assert.equal((await employee.request.get(endpoint(request+"/po"))).status(),403);
     await screenshot(finance,"issued-order");
+    await pauseRecording();
     await inspectUI(finance,"issued-order","finance");
     const orderCount=await db.query("select count(*)::int as count from purchase_orders where request_id=$1",[request.split("/").at(-1)]);
     assert.equal(orderCount.rows[0].count,1);
     await navigate(finance,"Finance summary");
     await expect(finance.getByText("USD 5,000.00",{exact:true})).toBeVisible();
     await screenshot(finance,"finance");
+    await pauseRecording();
     await inspectUI(finance,"finance-summary","finance");
     const [csvDownload]=await Promise.all([finance.waitForEvent("download"),finance.getByRole("link",{name:"Export approved CSV",exact:true}).click()]);
     await csvDownload.saveAs("test-results/approved.csv");
@@ -367,6 +382,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     await expect(finance.getByText("Use the annual price from the vendor.",{exact:true})).toBeVisible();
     assert.equal(sha(await (await employee.request.get(attachment)).body()),sha(quote));
     assert.equal(await (await finance.request.get(endpoint(request+"/po"))).body().then(sha),sha(pdf));
+    await pauseRecording();
     mark(finance,false,{name:"Reopen the order and audit after app and database restart",start:restartStart});
 
     await employee.setViewportSize({width:375,height:812});

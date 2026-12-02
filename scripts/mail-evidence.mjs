@@ -89,7 +89,10 @@ export async function captureMail(browser,payloads,origin) {
       }
       summary[kind]={subject,viewportWidths:[640,375],via:"Actual AWS SESv2 JSON protocol request to disposable receiver"};
     }
-    assert.match(payloads.invitation.Content.Simple.Body.Text.Data,/Ångström.*見積チーム/);
+    const invitation=payloads.invitation.Content.Simple.Body;
+    assert.match(invitation.Text.Data,/Ångström.*見積チーム & <Research>/);
+    assert.match(invitation.Html.Data,/Ångström.*見積チーム &amp; &lt;Research&gt;/);
+    assert.doesNotMatch(invitation.Html.Data,/<Research>/);
     await writeFile("test-results/email/matrix.json",JSON.stringify(summary,null,2));
   } finally { await page.close(); }
 }

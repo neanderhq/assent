@@ -1,4 +1,5 @@
 import PDFDocument from "pdfkit";
+import { join } from "node:path";
 import type { Order, Purchase } from "./purchases";
 import { amountText } from "./validation";
 
@@ -43,9 +44,10 @@ export async function orderPdf(order: Order): Promise<Uint8Array<ArrayBuffer>> {
     ["Approved by",order.decision_by ?? ""],["Approved request",order.id + " / revision " + order.revision],
     ["Business reason",order.reason],
   ];
+  doc.registerFont("Assent document",join(process.cwd(),"server","fonts","NotoSansJP.ttf"));
   for (const [label,value] of fields) {
     doc.font("Helvetica-Bold").fontSize(10).fillColor("#434c63").text(label);
-    doc.font("Helvetica").fontSize(12).fillColor("#171b2a").text(value);
+    doc.font("Assent document").fontSize(12).fillColor("#171b2a").text(value);
     doc.moveDown(0.7);
   }
   doc.end();
