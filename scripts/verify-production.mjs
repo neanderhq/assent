@@ -69,6 +69,13 @@ async function stopApp() {
   appContainer=undefined;
 }
 
+async function assertReadiness(status) {
+  const response=await fetch(origin+"/api/ready");
+  assert.equal(response.status,status);
+  assert.equal(response.headers.get("cache-control"),"no-store");
+  assert.deepEqual(await response.json(),{status:status===200?"ready":"unavailable"});
+}
+
 async function verifyCredentialRecovery() {
   const email="assent-credential-recovery@example.test";
   const accountRequest=(action)=>fetch(origin+"/api/app/auth/"+action,{
@@ -109,7 +116,6 @@ try {
   db=new pg.Pool({connectionString:databaseUrl("127.0.0.1",hostPg),connectionTimeoutMillis:1000});
   await until(()=>db.query("select 1"),"Postgres failed to start.");
   assert.equal((await db.query("select to_regclass('public.workspaces') as name")).rows[0].name,null);
-  execFileSync(process.execPath,[".neander/migrate.mjs"],{env:{...process.env,DATABASE_URL:databaseUrl("127.0.0.1",hostPg)},stdio:"inherit"});
   const gcs=startContainer("storage",["--publish","127.0.0.1::4443","fsouza/fake-gcs-server:1.54.0","-scheme","http","-backend","memory"]);
   gcsPort=docker("port",gcs,"4443/tcp").split(":").at(-1);
   await until(async()=>{
@@ -141,16 +147,22 @@ try {
   };
   await startApp(environment);
   assert.deepEqual(await (await fetch(origin+"/api/health")).json(),{status:"ok"});
+  await assertReadiness(503);
+  execFileSync(process.execPath,[".neander/migrate.mjs"],{env:{...process.env,DATABASE_URL:databaseUrl("127.0.0.1",hostPg)},stdio:"inherit"});
+  await assertReadiness(200);
   assert.equal((await fetch(origin+"/api/missing")).status,404);
   await verifyCredentialRecovery();
   browser=await chromium.launch({headless:true});
   const {payloads,workspace:space,admin,recordings}=await approvalJourney({browser,origin,ses,db,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
     await stopApp();
     await db.end();
-    docker("restart",postgres);
+    docker("stop","--time","5",postgres);
+    await startApp(environment);
+    await assertReadiness(503);
+    docker("start",postgres);
     db=new pg.Pool({connectionString:databaseUrl("127.0.0.1",hostPg),connectionTimeoutMillis:1000});
     await until(()=>db.query("select 1"),"Postgres did not restart.");
-    await startApp(environment);
+    await assertReadiness(200);
   }});
   assert.deepEqual(identity.generatedActions,new Set(["VERIFY_EMAIL","PASSWORD_RESET"]));
   // The journey receives the original pool and completes its query assertions before restart.

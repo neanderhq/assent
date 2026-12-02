@@ -45,3 +45,5 @@ x-neander:
   probes:
     - path: /api/health
       success_status_range: 2xx
+    - path: /api/ready
+      success_status_range: 2xx
