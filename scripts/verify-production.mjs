@@ -9,7 +9,7 @@ import { chromium, expect } from "@playwright/test";
 import pg from "pg";
 import { freePort,waitReady } from "./test-server.mjs";
 import { approvalJourney } from "./approval-journey.mjs";
-import { authProject,newFixtureTenant,seedFixtureIdentities } from "./firebase-fixture.mjs";
+import { authFixture,authProject,newFixtureTenant,seedFixtureIdentities } from "./firebase-fixture.mjs";
 import { captureMail,exerciseQueue } from "./mail-evidence.mjs";
 import { storageFixture } from "./gcs-fixture.mjs";
 import { finishUI, inspectUI } from "./ui-evidence.mjs";
@@ -26,7 +26,7 @@ const databaseUrl=(at,port)=>"postgresql://assent:"+testPassword+"@"+at+":"+port
 const port=await freePort();
 const origin="http://127.0.0.1:"+port;
 const image=process.env.NEANDER_TEMPLATE_IMAGE || "assent:ci";
-let app,appContainer,emulator,db,browser,ses,storage;
+let app,appContainer,emulator,db,browser,ses,storage,identity;
 let postgres,hostPg,authPort,gcsPort;
 
 function startContainer(part,args) {
@@ -69,6 +69,38 @@ async function stopApp() {
   appContainer=undefined;
 }
 
+async function verifyCredentialRecovery() {
+  const email="assent-credential-recovery@example.test";
+  const accountRequest=(action)=>fetch(origin+"/api/app/auth/"+action,{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({email,password:"Fictional credential recovery ABC1!"}),
+  });
+  const outbox=()=>db.query("select kind,status from outbox where recipient=$1",[email]);
+  identity.setMetadataDenied(true);
+  try {
+    const unavailable=await accountRequest("signup");
+    assert.equal(unavailable.status,503);
+    assert.deepEqual(await unavailable.json(),{
+      error:"The account email could not be prepared. Try again shortly.",
+    });
+    assert.equal(identity.accountLinkRequests,0);
+    assert.deepEqual((await outbox()).rows,[]);
+    assert.deepEqual(ses.received,[]);
+  } finally {
+    identity.setMetadataDenied(false);
+  }
+  const resend=await accountRequest("resend");
+  assert.equal(resend.status,200);
+  assert.deepEqual(await resend.json(),{verified:false,queued:true});
+  await ses.mail(email,/Verify your Assent email address/);
+  await until(async()=>{
+    const {rows}=await outbox();
+    return rows.length===1 && rows[0].kind==="verify" && rows[0].status==="accepted";
+  },"The recovered verification did not reach one provider-accepted outbox row.");
+  assert.equal(identity.accountLinkRequests,1);
+  assert.equal(ses.received.length,1);
+}
+
 try {
   await mkdir("test-results",{recursive:true});
   hostPg=await freePort();
@@ -93,12 +125,15 @@ try {
   let authError;
   emulator.on("error",error=>{authError=error;});
   const tenant=await newFixtureTenant("127.0.0.1:"+authPort).catch(error=>{throw authError ?? error;});
+  identity=await authFixture(authPort,tenant);
   ses=await sesFixture();
   const environment={
     NODE_ENV:"production",HOSTNAME:local?"127.0.0.1":"0.0.0.0",PORT:String(port),
     APP_ORIGIN:origin,DATABASE_URL:databaseUrl(host,hostPg),ASSENT_OUTBOX_SECRET:"only for this disposable automated verification",
-    FIREBASE_AUTH_EMULATOR_HOST:host+":"+authPort,NEANDER_AUTH_PROJECT_ID:authProject,NEANDER_AUTH_TENANT_ID:tenant,
+    FIREBASE_AUTH_EMULATOR_HOST:host+":"+identity.port,NEANDER_AUTH_PROJECT_ID:authProject,NEANDER_AUTH_TENANT_ID:tenant,
     NEANDER_AUTH_API_KEY:authProject,NEANDER_AUTH_DOMAIN:authProject+".firebaseapp.com",
+    GOOGLE_APPLICATION_CREDENTIALS:"",GCE_METADATA_HOST:host+":"+identity.port,
+    NEANDER_AUTH_ACCOUNT_LINK_URL:"http://"+host+":"+identity.port+"/cloud/auth/account-link",
     GOOGLE_CLOUD_PROJECT:authProject,NEANDER_STORAGE_BUCKET:"assent-fixture-bucket",
     STORAGE_EMULATOR_HOST:"http://"+host+":"+storage.port,AWS_ENDPOINT_URL:ses.endpoint.replace("127.0.0.1",host),
     AWS_REGION:"us-east-1",AWS_ACCESS_KEY_ID:"assent-fixture",AWS_SECRET_ACCESS_KEY:"assent-fixture",
@@ -107,6 +142,7 @@ try {
   await startApp(environment);
   assert.deepEqual(await (await fetch(origin+"/api/health")).json(),{status:"ok"});
   assert.equal((await fetch(origin+"/api/missing")).status,404);
+  await verifyCredentialRecovery();
   browser=await chromium.launch({headless:true});
   const {payloads,workspace:space,admin,recordings}=await approvalJourney({browser,origin,ses,db,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
     await stopApp();
@@ -116,6 +152,7 @@ try {
     await until(()=>db.query("select 1"),"Postgres did not restart.");
     await startApp(environment);
   }});
+  assert.deepEqual(identity.generatedActions,new Set(["VERIFY_EMAIL","PASSWORD_RESET"]));
   // The journey receives the original pool and completes its query assertions before restart.
   await exerciseQueue({db,workspace:space,admin,ses,origin});
   await captureMail(browser,payloads,origin);
@@ -219,6 +256,7 @@ try {
   await db?.end();
   ses?.close();
   storage?.close();
+  identity?.close();
   await stopProcess(app);
   await stopProcess(emulator);
   for(const name of containerNames.reverse()) {

@@ -1,6 +1,7 @@
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { createHash, randomBytes } from "node:crypto";
+import { accountActionCode } from "./account-links";
 import { appOrigin, publicAuthConfig } from "./config";
 import { database, transaction } from "./db";
 import { AppError } from "./errors";
@@ -67,18 +68,8 @@ async function accountMail(kind: "verify"|"reset", email: string, returnTo: stri
   if (!await limit(kind,email,3)) return null;
   const origin = appOrigin();
   const mode = kind === "verify" ? "verifyEmail" : "resetPassword";
-  let nativeLink: string;
-  try {
-    const client = tenant();
-    if (kind === "reset") nativeLink = await client.generatePasswordResetLink(email,{url:origin});
-    else nativeLink = await client.generateEmailVerificationLink(email,{url:origin});
-  } catch (error) {
-    if (kind === "reset" && (error as {code?:string})?.code === "auth/user-not-found") return null;
-    throw new AppError(503, "The account email could not be prepared. Try again shortly.");
-  }
-  const native = new URL(nativeLink);
-  const code = native.searchParams.get("oobCode");
-  if (!code || native.searchParams.get("mode") !== mode) throw new AppError(503,"Managed auth returned an invalid account link.");
+  const code = await accountActionCode(kind,email);
+  if (code === null) return null;
   const action = new URL("/auth/action",origin);
   action.searchParams.set("mode",mode);
   action.searchParams.set("code",code);
