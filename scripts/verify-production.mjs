@@ -167,7 +167,9 @@ try {
   await requestLink.press("Enter");
   await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeFocused();
   await gallery.keyboard.press("Shift+Tab");
-  await expect(gallery.getByRole("button",{name:"Next record",exact:true})).toBeFocused();
+  const nextRecord=gallery.getByRole("button",{name:"Next record",exact:true});
+  await expect(nextRecord).toBeFocused();
+  assert.equal(await nextRecord.evaluate(element=>getComputedStyle(element).outlineStyle),"solid");
   await gallery.keyboard.press("Tab");
   await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeFocused();
   await gallery.keyboard.press("Tab");
