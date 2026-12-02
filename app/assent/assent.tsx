@@ -12,6 +12,7 @@ import { api, AuthSurface, formatAmount, navigateFresh, RetryState, useLoad } fr
 import { LoadPurchase, poLabel, PurchaseDetail, statusLabel } from "./purchase-detail";
 import { PurchaseForm } from "./purchase-form";
 import { SettingsPage } from "./settings";
+import { WorkspaceFocus } from "./workspace-focus";
 
 type Workroom = {name:string;poAuthority:"assent"|"external";member:Member;requests:Purchase[]};
 type Stage = "new"|"detail"|"edit"|"settings"|"collection";
@@ -53,7 +54,9 @@ function collection(id:string,label:string,records:Purchase[],empty:string,icon:
       {key:"reviewer",label:"Reviewer",icon:"people",width:155},
     ],
     records:records.map(asRecord),
-    emptyState:{title:empty,description:id==="requests" ? "Open New request to submit a purchase for approval." : "Matching requests will appear here."},
+    emptyState:records.length
+      ? {title:"No matching requests",description:"Clear the filter or choose another view."}
+      : {title:empty,description:id==="requests" ? "Open New request to submit a purchase for approval." : "Matching requests will appear here."},
   };
 }
 
@@ -125,7 +128,7 @@ function WorkspaceApp({id,stage,request,session}:{id:string;stage:Stage;request?
     workspace:name,initials:name[0],workspaceId:id,workspaceColor:"var(--primary)", objects,pages,
     workspaces:session.workspaces.map(w=>({id:w.id,name:w.name,initials:w.name[0]})),
   };
-  return <AttioFramework key={id+":"+stage+":"+request} initialPage={initialPage} model={model} actions={{
+  return <WorkspaceFocus key={id+":"+stage+":"+request}><AttioFramework initialPage={initialPage} model={model} actions={{
     switchWorkspace:(next)=>navigateFresh("/workspaces/"+next),
     openInviteMembers:member.role==="admin" ? ()=>navigateFresh(path+"/settings") : undefined,
     recordAction:(_object,record,action)=>{
@@ -136,7 +139,7 @@ function WorkspaceApp({id,stage,request,session}:{id:string;stage:Stage;request?
       navigateFresh("/");
       return true;
     },
-  }}/>;
+  }}/></WorkspaceFocus>;
 }
 
 export function Assent({location,query}:{location:string[];query?:Record<string,string>}) {

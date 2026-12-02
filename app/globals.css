@@ -203,6 +203,60 @@
 }
 @media (max-width: 640px) {
   .at-pack .at-data-table .at-table tbody tr:not(.at-data-table__group):has(>td.at-data-table__select)>td[data-primary=true] { padding-right: 48px; }
-  .at-pack .at-data-table__select [data-slot=checkbox] { position: relative; }
-  .at-pack .at-data-table__select [data-slot=checkbox]::before { position: absolute; content: ""; inset: -14px; }
+  .at-pack .at-data-table .at-table tbody tr:not(.at-data-table__group)>td.at-data-table__select {
+    top: 1px;
+    right: 5px;
+    width: 44px;
+    height: 44px;
+  }
+  .at-pack .at-data-table__select [data-slot=checkbox] {
+    position: relative;
+    display: grid;
+    place-items: center;
+    width: 44px;
+    height: 44px;
+    border: 0;
+    background: transparent;
+    box-shadow: none;
+  }
+  .at-pack .at-data-table__select [data-slot=checkbox]::before {
+    content: "";
+    position: absolute;
+    width: 16px;
+    height: 16px;
+    border: 1px solid var(--input);
+    border-radius: 4px;
+    background: var(--background);
+    pointer-events: none;
+  }
+  .at-pack .at-data-table__select [data-slot=checkbox][data-state=checked]::before {
+    border-color: var(--primary);
+    background: var(--primary);
+  }
+  .at-pack .at-data-table__select [data-slot=checkbox]:focus-visible {
+    outline: 2px solid var(--ring);
+    outline-offset: -3px;
+  }
+  .at-pack .at-data-table__select [data-slot=checkbox-indicator] {
+    z-index: 1;
+    pointer-events: none;
+  }
+}
+@media (max-width: 720px) {
+  .at-pack .at-workspace__navigation:not(.is-open) { visibility: hidden; }
+  .at-pack .at-collection-toolbar .at-block-button,
+  .at-pack .at-collection-toolbar .at-block-select__trigger,
+  .at-pack .at-filter-toolbar .at-block-button {
+    min-height: 44px;
+    min-width: 44px;
+  }
+  .assent-close-navigation {
+    position: fixed;
+    top: 10px;
+    left: min(calc(min(272px, 85vw) + 10px), calc(100vw - 54px));
+    z-index: 54;
+    width: 44px;
+    height: 44px;
+    padding: 0;
+  }
 }

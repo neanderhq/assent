@@ -138,9 +138,45 @@ try {
   await gallery.getByRole("link",{name:/Juniper Signal/}).click();
   await expect(gallery.getByText("Design collaboration licenses",{exact:true})).toBeVisible();
   await gallery.screenshot({path:"test-results/seeded-requests.png",animations:"disabled"});
+  await gallery.setViewportSize({width:375,height:812});
+  await gallery.reload();
+  await expect(gallery.getByText("Design collaboration licenses",{exact:true})).toBeVisible();
+  const navToggle=gallery.getByRole("button",{name:"Open navigation"});
+  await gallery.keyboard.press("Tab");
+  await expect(navToggle).toBeFocused();
+  await gallery.keyboard.press("Enter");
+  await expect(gallery.getByRole("button",{name:"Close workspace navigation"})).toBeVisible();
+  await gallery.keyboard.press("Escape");
+  await expect(navToggle).toBeFocused();
+  for(const target of [
+    gallery.getByRole("button",{name:"View settings",exact:true}),
+    gallery.getByRole("button",{name:/Sorted by/}),
+    gallery.getByRole("checkbox",{name:/^Select ac080000/}).first(),
+  ]) {
+    await target.scrollIntoViewIfNeeded();
+    assert.equal(await target.evaluate(element=>{
+      const {x,y,width,height}=element.getBoundingClientRect();
+      if(width<44 || height<44)return false;
+      return [[-21,0],[21,0],[0,-21],[0,21]].every(([dx,dy])=>
+        element.contains(document.elementFromPoint(x+width/2+dx,y+height/2+dy)),
+      );
+    }),true,await target.getAttribute("aria-label") ?? "The control needs a reachable 44px touch area.");
+  }
+  const requestLink=gallery.getByRole("button",{name:"Design collaboration licenses",exact:true});
+  await requestLink.press("Enter");
+  await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeFocused();
+  await gallery.keyboard.press("Shift+Tab");
+  await expect(gallery.getByRole("button",{name:"Next record",exact:true})).toBeFocused();
+  await gallery.keyboard.press("Tab");
+  await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeFocused();
+  await gallery.keyboard.press("Tab");
+  await expect(gallery.getByRole("button",{name:"Close record",exact:true})).toBeFocused();
+  await gallery.keyboard.press("Escape");
+  await expect(requestLink).toBeFocused();
+  await gallery.setViewportSize({width:1440,height:900});
   await inspectUI(gallery,"seeded-requests","employee");
-  await gallery.getByRole("button",{name:"Design collaboration licenses",exact:true}).click();
-  await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeVisible();
+  await requestLink.press("Enter");
+  await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeFocused();
   await inspectUI(gallery,"record-drawer","employee");
   await gallery.getByRole("button",{name:"Open request",exact:true}).click();
   await expect(gallery.getByRole("heading",{name:"Design collaboration licenses"})).toBeVisible();
