@@ -176,6 +176,7 @@ try {
   await expect(gallery.getByRole("button",{name:"Close record",exact:true})).toBeFocused();
   await gallery.keyboard.press("Escape");
   await expect(requestLink).toBeFocused();
+  assert.equal(await requestLink.evaluate(element=>getComputedStyle(element).outlineStyle),"solid");
   await gallery.setViewportSize({width:1440,height:900});
   await inspectUI(gallery,"seeded-requests","employee");
   await requestLink.press("Enter");

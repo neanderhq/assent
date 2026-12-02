@@ -262,7 +262,8 @@
     padding: 0;
   }
 }
-.at-pack :is(.at-workspace-rail, .at-framework__record-navigation) :is(button, a[href]):focus-visible {
+.at-pack :is(.at-workspace-rail, .at-framework__record-navigation) :is(button, a[href]):focus-visible,
+.at-pack button.at-framework__record-link:focus-visible {
   outline: 2px solid var(--ring);
   outline-offset: -3px;
 }
