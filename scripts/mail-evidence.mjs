@@ -1,0 +1,98 @@
+import assert from "node:assert/strict";
+import { mkdir, writeFile } from "node:fs/promises";
+
+async function waitStatus(db,recipient,status) {
+  for(let index=0;index<80;index++) {
+    const {rows:[row]}=await db.query("select status,attempts,message_id,payload from outbox where recipient=$1 order by created_at desc limit 1",[recipient]);
+    if(row?.status===status) return row;
+    await new Promise(resolve=>setTimeout(resolve,150));
+  }
+  assert.fail(recipient+" did not reach "+status);
+}
+
+export async function exerciseQueue({db,workspace,admin,ses,origin}) {
+  const request=(action,data)=>admin.request.post("/api/app"+workspace+action,{headers:{Origin:origin},data});
+  const testSubjects=/You’re invited to/;
+  const throttle="throttle@assent.example";
+  const uncertain="uncertain@assent.example";
+  const refused="refused@assent.example";
+  for(const [recipient,mode,expected] of [[throttle,"throttle","retry"],[uncertain,"drop","unknown"],[refused,"reject","failed"]]){
+    ses.setMode(recipient,mode);
+    assert.equal((await request("/invites",{email:recipient,role:"employee"})).status(),201);
+    const job=await waitStatus(db,recipient,expected);
+    assert.equal(job.attempts,1);
+    assert.equal(!!job.payload,expected==="retry");
+    assert.equal(job.message_id,null);
+  }
+  const first=await ses.mail(throttle,testSubjects);
+  ses.setMode(throttle,"success");
+  await db.query("update outbox set next_at=now() where recipient=$1",[throttle]);
+  const responses=await Promise.all([request("/mail",{}),request("/mail",{}),request("/mail",{})]);
+  assert.deepEqual(responses.map(r=>r.status()),[202,202,202]);
+  assert.equal((await waitStatus(db,throttle,"accepted")).attempts,2);
+  const second=await ses.mail(throttle,testSubjects,1);
+  assert.deepEqual(first,second);
+  assert.equal(ses.messages(uncertain,testSubjects).length,1);
+  assert.equal(ses.messages(refused,testSubjects).length,1);
+  assert.equal(ses.messages(throttle,testSubjects).length,2);
+  const stale="stale@assent.example";
+  await db.query("insert into outbox (id,workspace_id,kind,dedupe_key,recipient,expires_at,status,attempts,touched_at) values(gen_random_uuid(),$1,'invite','test-stale',$2,now()+interval '2 hours','sending',1,now()-interval '5 minutes')",[workspace.split("/").at(-1),stale]);
+  await request("/mail",{});
+  assert.equal((await waitStatus(db,stale,"unknown")).attempts,1);
+  assert.equal(ses.messages(stale,testSubjects).length,0);
+  await writeFile("test-results/outbox-assertions.json",JSON.stringify({
+    definiteThrottle:"queued retry, frozen payload, single claim across concurrent drains, accepted by fixture",
+    uncertain:"dropped socket and stale sending lease become unknown without replay",
+    definiteReject:"provider error preserved and terminal",
+    fixture:"SES v2 protocol fixture. No live delivery measured.",
+  },null,2));
+}
+
+export async function captureMail(browser,payloads,origin) {
+  await mkdir("test-results/email",{recursive:true});
+  const page = await browser.newPage();
+  const summary={};
+  try {
+    for(const [kind,payload] of Object.entries(payloads)) {
+      const {Html,Text}=payload.Content.Simple.Body;
+      const subject=payload.Content.Simple.Subject.Data;
+      assert.deepEqual(payload.Destination.ToAddresses.length,1);
+      assert.equal(payload.FromEmailAddress,"assent@sender.example");
+      assert.equal(payload.ConfigurationSetName,"assent-test");
+      assert.equal(Html.Charset,"UTF-8");
+      assert.equal(Text.Charset,"UTF-8");
+      assert.match(Text.Data,/Assent/);
+      const url=Text.Data.split("\n").find(x=>x.startsWith("http"));
+      assert.equal(new URL(url).origin,origin);
+      await writeFile("test-results/email/"+kind+".json",JSON.stringify(payload,null,2));
+      await writeFile("test-results/email/"+kind+".txt",Text.Data);
+      await writeFile("test-results/email/"+kind+".html",Html.Data);
+      for(const width of [640,375]) {
+        await page.setViewportSize({width,height:720});
+        await page.setContent(Html.Data);
+        const layout=await page.evaluate(()=>{
+          const link=document.querySelector("a"),heading=document.querySelector("h1");
+          return {href:link.href,label:link.textContent,heading:heading.textContent,width:innerWidth,
+            scrollWidth:document.documentElement.scrollWidth,height:link.getBoundingClientRect().height,
+            images:document.images.length,contrast:getComputedStyle(link).color,
+          };
+        });
+        assert.equal(layout.href,url);
+        assert.equal(layout.heading,subject);
+        assert.ok(Text.Data.includes(layout.label));
+        assert.ok(layout.scrollWidth<=layout.width);
+        assert.ok(layout.height>=44);
+        assert.equal(layout.images,0);
+        await page.keyboard.press("Tab");
+        assert.equal(await page.evaluate(()=>document.activeElement?.tagName),"A");
+        await page.screenshot({path:"test-results/email/"+kind+"-"+width+".png",animations:"disabled",fullPage:true});
+      }
+      summary[kind]={subject,viewportWidths:[640,375],via:"Actual AWS SESv2 JSON protocol request to disposable receiver"};
+    }
+    const invitation=payloads.invitation.Content.Simple.Body;
+    assert.match(invitation.Text.Data,/Ångström.*見積チーム & <Research>/);
+    assert.match(invitation.Html.Data,/Ångström.*見積チーム &amp; &lt;Research&gt;/);
+    assert.doesNotMatch(invitation.Html.Data,/<Research>/);
+    await writeFile("test-results/email/matrix.json",JSON.stringify(summary,null,2));
+  } finally { await page.close(); }
+}

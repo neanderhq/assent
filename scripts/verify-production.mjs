@@ -1,31 +1,228 @@
-import assert from 'node:assert/strict';
-import { execFileSync,spawnSync } from 'node:child_process';
-import { mkdirSync } from 'node:fs';
-import { randomUUID } from 'node:crypto';
-import { chromium } from '@playwright/test';
-import { freePort,waitReady } from './test-server.mjs';
-import project from '../project.json' with { type:'json' };
-const image=process.env.NEANDER_TEMPLATE_IMAGE||'neander-app-starter:ci';
-const name='starter-check-'+randomUUID(),port=await freePort(),origin=`http://127.0.0.1:${port}`;
-let browser;
-try {
-  execFileSync('docker',['run','--detach','--name',name,'--publish',`127.0.0.1:${port}:8080`,image],{stdio:'pipe'});
+import assert from "node:assert/strict";
+import { execFileSync, spawn } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { once } from "node:events";
+import { mkdir, writeFile, mkdtemp, rm, access } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { chromium, expect } from "@playwright/test";
+import pg from "pg";
+import { freePort,waitReady } from "./test-server.mjs";
+import { approvalJourney } from "./approval-journey.mjs";
+import { authProject,newFixtureTenant,seedFixtureIdentities } from "./firebase-fixture.mjs";
+import { captureMail,exerciseQueue } from "./mail-evidence.mjs";
+import { storageFixture } from "./gcs-fixture.mjs";
+import { finishUI, inspectUI } from "./ui-evidence.mjs";
+import { sesFixture } from "./ses-fixture.mjs";
+
+const fixture="assent-ci-"+randomUUID().slice(0,8);
+const docker=(...args)=>execFileSync("docker",args,{stdio:["ignore","pipe","pipe"]}).toString().trim();
+const local=process.env.ASSENT_TEST_LOCAL==="1";
+const host=local || process.platform==="linux" ? "127.0.0.1" : "host.docker.internal";
+const workspace=await mkdtemp(join(tmpdir(),"assent-verification-"));
+const containerNames=[];
+const testPassword="assent_local_fixture";
+const databaseUrl=(at,port)=>"postgresql://assent:"+testPassword+"@"+at+":"+port+"/assent";
+const port=await freePort();
+const origin="http://127.0.0.1:"+port;
+const image=process.env.NEANDER_TEMPLATE_IMAGE || "assent:ci";
+let app,appContainer,emulator,db,browser,ses,storage;
+let postgres,hostPg,authPort,gcsPort;
+
+function startContainer(part,args) {
+  const name=fixture+"-"+part;
+  docker("run","--detach","--name",name,...args);
+  if(!containerNames.includes(name))containerNames.push(name);
+  return name;
+}
+
+async function until(operation,message) {
+  for(let count=0;count<100;count++) {
+    try { const result=await operation(); if(result) return result; } catch {}
+    await new Promise(resolve=>setTimeout(resolve,150));
+  }
+  throw new Error(message);
+}
+
+async function stopProcess(child) {
+  if(!child || child.exitCode!==null || child.signalCode) return;
+  const finished=once(child,"exit");
+  child.kill();
+  await Promise.race([finished,new Promise(resolve=>setTimeout(resolve,1500).unref())]);
+}
+
+async function startApp(environment) {
+  if(local) {
+    app=spawn(process.execPath,[".next/standalone/server.js"],{env:{...process.env,...environment},stdio:"inherit"});
+  } else if(process.platform==="linux") {
+    appContainer=startContainer("app",["--network","host",...Object.entries(environment).flatMap(([key,value])=>["--env",key+"="+value]),image]);
+  } else {
+    appContainer=startContainer("app",["--publish","127.0.0.1:"+port+":8080",
+      ...Object.entries({...environment,PORT:"8080",HOSTNAME:"0.0.0.0"}).flatMap(([key,value])=>["--env",key+"="+value]),image]);
+  }
   await waitReady(origin);
-  const response=await fetch(origin+'/api/health');assert.deepEqual(await response.json(),{status:'ok'});
-  assert.equal((await fetch(origin+'/api/missing')).status,404);
-  browser=await chromium.launch({headless:true});const page=await browser.newPage();const errors=[];
-  page.on('pageerror',e=>errors.push(e.message));
-  await page.goto(origin,{waitUntil:'networkidle'});
-  assert.equal(await page.title(),project.name);await page.getByRole('heading',{name:'Ready to build.'}).waitFor();
-  const assets=await page.locator('script[src]').evaluateAll(nodes=>nodes.map(n=>n.getAttribute('src')));
-  assert.ok(assets.some(s=>s.startsWith('/_next/static/')));
-  for(const asset of assets){const r=await fetch(new URL(asset,origin));assert.equal(r.status,200);}
-  mkdirSync('test-results',{recursive:true});await page.screenshot({path:'test-results/desktop.png',fullPage:true});
-  await page.setViewportSize({width:390,height:844});assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
-  await page.screenshot({path:'test-results/mobile.png',fullPage:true});assert.deepEqual(errors,[]);
-  execFileSync('docker',['restart',name],{stdio:'pipe'});await waitReady(origin);await page.reload();await page.getByRole('heading',{name:'Ready to build.'}).waitFor();
-  console.log('PASS: built-container health/404, rendered shell, static JS, restart and mobile-width smoke. Product features are not implemented or certified.');
+}
+async function stopApp() {
+  if(app) await stopProcess(app);
+  app=undefined;
+  if(appContainer) docker("rm","--force",appContainer);
+  appContainer=undefined;
+}
+
+try {
+  await mkdir("test-results",{recursive:true});
+  hostPg=await freePort();
+  postgres=startContainer("db",["--publish","127.0.0.1:"+hostPg+":5432","--env","POSTGRES_USER=assent","--env","POSTGRES_PASSWORD="+testPassword,
+    "--env","POSTGRES_DB=assent","postgres:16-alpine"]);
+  db=new pg.Pool({connectionString:databaseUrl("127.0.0.1",hostPg),connectionTimeoutMillis:1000});
+  await until(()=>db.query("select 1"),"Postgres failed to start.");
+  assert.equal((await db.query("select to_regclass('public.workspaces') as name")).rows[0].name,null);
+  execFileSync(process.execPath,[".neander/migrate.mjs"],{env:{...process.env,DATABASE_URL:databaseUrl("127.0.0.1",hostPg)},stdio:"inherit"});
+  const gcs=startContainer("storage",["--publish","127.0.0.1::4443","fsouza/fake-gcs-server:1.54.0","-scheme","http","-backend","memory"]);
+  gcsPort=docker("port",gcs,"4443/tcp").split(":").at(-1);
+  await until(async()=>{
+    const response=await fetch("http://127.0.0.1:"+gcsPort+"/storage/v1/b?project="+authProject,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({name:"assent-fixture-bucket"})});
+    return response.ok;
+  },"Private GCS protocol fixture failed to start.");
+  storage=await storageFixture(gcsPort);
+  authPort=await freePort();
+  const config=join(workspace,"firebase.json");
+  await writeFile(config,JSON.stringify({emulators:{auth:{host:"0.0.0.0",port:authPort},hub:{port:await freePort()},logging:{port:await freePort()},singleProjectMode:true,ui:{enabled:false}}}));
+  const firebase=process.env.ASSENT_FIREBASE_COMMAND || "firebase";
+  emulator=spawn(firebase,["emulators:start","--only","auth","--project",authProject,"--config",config],{cwd:workspace,stdio:"ignore"});
+  let authError;
+  emulator.on("error",error=>{authError=error;});
+  const tenant=await newFixtureTenant("127.0.0.1:"+authPort).catch(error=>{throw authError ?? error;});
+  ses=await sesFixture();
+  const environment={
+    NODE_ENV:"production",HOSTNAME:local?"127.0.0.1":"0.0.0.0",PORT:String(port),
+    APP_ORIGIN:origin,DATABASE_URL:databaseUrl(host,hostPg),ASSENT_OUTBOX_SECRET:"only for this disposable automated verification",
+    FIREBASE_AUTH_EMULATOR_HOST:host+":"+authPort,NEANDER_AUTH_PROJECT_ID:authProject,NEANDER_AUTH_TENANT_ID:tenant,
+    NEANDER_AUTH_API_KEY:authProject,NEANDER_AUTH_DOMAIN:authProject+".firebaseapp.com",
+    GOOGLE_CLOUD_PROJECT:authProject,NEANDER_STORAGE_BUCKET:"assent-fixture-bucket",
+    STORAGE_EMULATOR_HOST:"http://"+host+":"+storage.port,AWS_ENDPOINT_URL:ses.endpoint.replace("127.0.0.1",host),
+    AWS_REGION:"us-east-1",AWS_ACCESS_KEY_ID:"assent-fixture",AWS_SECRET_ACCESS_KEY:"assent-fixture",
+    NEANDER_EMAIL_FROM:"assent@sender.example",AWS_SES_CONFIGURATION_SET:"assent-test",
+  };
+  await startApp(environment);
+  assert.deepEqual(await (await fetch(origin+"/api/health")).json(),{status:"ok"});
+  assert.equal((await fetch(origin+"/api/missing")).status,404);
+  browser=await chromium.launch({headless:true});
+  const {payloads,workspace:space,admin,recordings}=await approvalJourney({browser,origin,ses,db,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
+    await stopApp();
+    await db.end();
+    docker("restart",postgres);
+    db=new pg.Pool({connectionString:databaseUrl("127.0.0.1",hostPg),connectionTimeoutMillis:1000});
+    await until(()=>db.query("select 1"),"Postgres did not restart.");
+    await startApp(environment);
+  }});
+  // The journey receives the original pool and completes its query assertions before restart.
+  await exerciseQueue({db,workspace:space,admin,ses,origin});
+  await captureMail(browser,payloads,origin);
+  for(const {label,context} of recordings){
+    const video=context.pages()[0]?.video();
+    await context.close();
+    if(video) await video.saveAs("test-results/recordings/"+label+".webm");
+  }
+  const databaseForSeed=databaseUrl("127.0.0.1",hostPg);
+  const seed=()=>execFileSync(process.execPath,["scripts/seed.mjs"],{env:{...process.env,DATABASE_URL:databaseForSeed},stdio:"inherit"});
+  seed();
+  process.env.FIREBASE_AUTH_EMULATOR_HOST="127.0.0.1:"+authPort;
+  await seedFixtureIdentities(tenant);
+  const gallerySession=await browser.newContext({viewport:{width:1440,height:900}});
+  const gallery=await gallerySession.newPage();
+  await gallery.goto(origin);
+  await gallery.getByLabel("Work email").fill("avery@juniper.example");
+  await gallery.getByLabel("Password",{exact:true}).fill("Assent seeded fixture only!");
+  await gallery.getByRole("button",{name:"Sign in",exact:true}).click();
+  await gallery.getByRole("link",{name:/Juniper Signal/}).click();
+  await expect(gallery.getByText("Design collaboration licenses",{exact:true})).toBeVisible();
+  await gallery.screenshot({path:"test-results/seeded-requests.png",animations:"disabled"});
+  await gallery.setViewportSize({width:375,height:812});
+  await gallery.reload();
+  await expect(gallery.getByText("Design collaboration licenses",{exact:true})).toBeVisible();
+  const navToggle=gallery.getByRole("button",{name:"Open navigation"});
+  await gallery.keyboard.press("Tab");
+  await expect(navToggle).toBeFocused();
+  await gallery.keyboard.press("Enter");
+  await expect(gallery.getByRole("button",{name:"Close workspace navigation"})).toBeVisible();
+  await gallery.keyboard.press("Escape");
+  await expect(navToggle).toBeFocused();
+  const phoneHitArea=async (target)=>{
+    await target.scrollIntoViewIfNeeded();
+    assert.equal(await target.evaluate(element=>{
+      const {x,y,width,height}=element.getBoundingClientRect();
+      if(width<44 || height<44)return false;
+      return [-21,0,21].every(dx=>[-21,0,21].every(dy=>
+        element.contains(document.elementFromPoint(x+width/2+dx,y+height/2+dy)),
+      ));
+    }),true,await target.getAttribute("aria-label") ?? "The control needs a reachable 44px touch area.");
+  };
+  for(const target of [
+    navToggle,
+    gallery.getByRole("button",{name:"View settings",exact:true}),
+    gallery.getByRole("button",{name:/Sorted by/}),
+    gallery.getByRole("checkbox",{name:/^Select ac080000/}).first(),
+  ]) await phoneHitArea(target);
+  const requestLink=gallery.getByRole("button",{name:"Design collaboration licenses",exact:true});
+  await requestLink.press("Enter");
+  await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeFocused();
+  await gallery.keyboard.press("Shift+Tab");
+  const nextRecord=gallery.getByRole("button",{name:"Next record",exact:true});
+  await expect(nextRecord).toBeFocused();
+  await phoneHitArea(nextRecord);
+  await phoneHitArea(gallery.getByRole("button",{name:"Close record",exact:true}));
+  assert.equal(await nextRecord.evaluate(element=>getComputedStyle(element).outlineStyle),"solid");
+  await gallery.keyboard.press("Tab");
+  await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeFocused();
+  await gallery.keyboard.press("Tab");
+  await expect(gallery.getByRole("button",{name:"Close record",exact:true})).toBeFocused();
+  await gallery.keyboard.press("Escape");
+  await expect(requestLink).toBeFocused();
+  assert.equal(await requestLink.evaluate(element=>getComputedStyle(element).outlineStyle),"solid");
+  await gallery.setViewportSize({width:1440,height:900});
+  await inspectUI(gallery,"seeded-requests","employee");
+  await requestLink.press("Enter");
+  await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeFocused();
+  await inspectUI(gallery,"record-drawer","employee");
+  await gallery.getByRole("button",{name:"Open request",exact:true}).click();
+  await expect(gallery.getByRole("heading",{name:"Design collaboration licenses"})).toBeVisible();
+  await gallery.getByRole("link",{name:"Revise request",exact:true}).click();
+  await gallery.getByLabel("Purchase title").fill("Design collaboration licenses · revised");
+  await gallery.getByRole("button",{name:"Submit new revision"}).click();
+  await expect(gallery.getByRole("heading",{name:"Design collaboration licenses · revised"})).toBeVisible();
+  seed();
+  await gallery.reload();
+  await expect(gallery.getByRole("heading",{name:"Design collaboration licenses · revised"})).toBeVisible();
+  await gallerySession.close();
+  await finishUI();
+  if(process.env.ASSENT_REVIEW_DIR){
+    const output=process.env.ASSENT_REVIEW_DIR;
+    await mkdir(output,{recursive:true});
+    await writeFile(join(output,"launch.json"),JSON.stringify({
+      origin,firstUseWorkspace:space,seededWorkspace:"/workspaces/ac080000-0000-4000-a000-000000000001",
+      seedAccounts:["admin","avery","jordan","morgan"].map(name=>name+"@juniper.example"),
+      seedPassword:"Assent seeded fixture only!", run:"Local isolated fixtures only",
+    }));
+    console.log("The local review fixture is ready.");
+    for(let count=0;count<1200;count++){
+      try { await access(join(output,"release")); break; } catch {}
+      await new Promise(resolve=>setTimeout(resolve,500));
+    }
+  }
+  console.log("PASS: built app, managed provider protocol fixtures, isolated PostgreSQL restart, native auth codes, multi-actor approval, private attachments, email, export and purchase order.");
+} catch(error) {
+  if(appContainer) console.error(docker("logs",appContainer));
+  throw error;
 } finally {
-  await browser?.close();const result=spawnSync('docker',['rm','--force',name],{stdio:'pipe'});
-  if(result.status!==0)throw new Error('Container cleanup failed: '+name);
+  await browser?.close();
+  await db?.end();
+  ses?.close();
+  storage?.close();
+  await stopProcess(app);
+  await stopProcess(emulator);
+  for(const name of containerNames.reverse()) {
+    try { docker("rm","--force",name); } catch {}
+  }
+  await rm(workspace,{recursive:true,force:true});
 }

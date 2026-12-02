@@ -1,74 +1,57 @@
-# Neander App Starter
+# Assent
 
-Private GitHub template for new Neander projects.
-The starting source is a minimal Next.js/React/TypeScript shell and health route.
+Assent gives small teams one place to request and approve spending before they buy. Requests capture the vendor, amount, currency, department or cost center, business reason and an optional private quote. Workspace rules route each revision to a manager or finance reviewer. Finance can export approved commitments or issue a numbered purchase order PDF.
 
-## Development
+## First use
 
-Use Node **24.22.3** and pnpm **11.18.0** (`mise.toml`).
+1. Create an account, verify your email, and create your workspace.
+2. In **Workspace settings**, invite an employee, a manager and a finance reviewer. Each teammate signs in with the verified address that received their invitation.
+3. Assign department managers and a default finance reviewer. Set any category rules and currency-specific finance thresholds, then save the policy.
+4. Submit a purchase. Its request page shows the assigned reviewer and the routing rule.
+5. Open an assigned request from the review email or **Needs my review**. Approve it or reject it with a reason. A new revision needs a fresh decision and keeps the prior decisions in its history.
+6. Open **Finance summary** to export approved commitments. When Assent owns numbering, issue and download a PO from the approved request. Choose **External accounting** to export commitments for numbering in your accounting system.
+
+## Neander runtime
+
+Use normal Neander preview and Publish. [The Compose recipe](.neander/compose.yaml) declares the managed Neon database, Identity Platform tenant, private storage and outbound email. It also binds the current environment URL and an app-owned outbox encryption secret. The existing [container entrypoint](.neander/entrypoint.sh) loads the environment bundle. Assent uses the public URL binding for links in invitations, verification and reset messages, and approval notifications.
+
+The [Drizzle migration](drizzle/0000_assent.sql) defines workspaces, memberships, approvals by revision, purchase orders, sessions and the delivery outbox. Provider acceptance means SES accepted the message for delivery. A known throttling response may be retried with the same payload. An uncertain acknowledgement is recorded for inspection in the workspace’s **Email activity**.
+
+## Development and verification
+
+Use Node **24.22.3** and pnpm **11.18.0** from [the runtime pin](mise.toml).
 
 ```sh
 pnpm install --frozen-lockfile
-pnpm dev
-```
-
-Open http://localhost:3000. Application source is in `app/`; the display name is in
-`project.json`. No credentials or external services are needed for the shell.
-Put real local environment values in ignored `.env.local`.
-
-## Checks
-
-```sh
 pnpm verify
 pnpm audit --prod --audit-level high
-pnpm exec playwright install chromium
-docker build -f .neander/Dockerfile -t neander-app-starter:ci .
+docker build -f .neander/Dockerfile -t assent:ci .
 python3 scripts/test_entrypoint.py
-pnpm test:production
+pnpm test:template
 ```
 
-CI runs `policy`, `app` and `production` on pull requests and main pushes. These
-cover types, lint, the health contract, repository policy, production build,
-container entrypoint and browser smoke tests. See [coverage](docs/testing.md).
-Add tests for application behavior as it is implemented.
+`test:template` prepares the pinned Firebase Auth emulator CLI and Playwright Chromium, then runs `test:production`. The latter exercises the built app against disposable PostgreSQL, the Firebase Auth emulator, a private-storage fixture and an SES protocol receiver. For an already built local standalone server, run `ASSENT_TEST_LOCAL=1 pnpm test:template`. With test tooling already installed, run `pnpm test:production` directly. Local results and captured fictional sender content are written under ignored `test-results/`.
 
-## Deployment and contributions
+`pnpm db:migrate` applies the schema to the configured test PostgreSQL database. `pnpm seed` populates a separate fictional verification workspace with representative roles and requests while preserving edits on subsequent runs. Use an empty migrated database to verify normal account and workspace creation.
 
-`.neander/compose.yaml` and `.neander/Dockerfile` define normal Neander Publish.
-Work in feature branches and submit PRs; `main` requires passing CI and resolved
-review conversations. Independent, code-owner and last-push approvals are not
-required. Neander's current Publish flow can push to `main`, so verify it works
-from a verified main revision without bypassing branch protection.
+The protected `main` branch requires the starter’s `policy`, `app` and `production` checks. The repository is private. [Starter provenance](docs/starter-provenance.json) and [UI guidance](docs/ui.md) record the source baselines.
 
-This repository remains private. Public release is a maintainer action after
-acceptance; see [release procedure](docs/acceptance.md).
+## Template contract
 
-## Layout
+The [template manifest](.neander/template.yaml) declares the catalog copy, gallery, verifier and seed commands. Publisher onboarding uses repository `neanderhq/assent`, template ID `assent`, Node `24.22.3` and its `postgres` database profile.
 
-- `app/`: framework shell and `/api/health`.
-- `.github/`: CI, CODEOWNERS and PR checklist.
-- `.neander/`: deployment recipe, Dockerfile and entrypoint.
-- `scripts/`, `tests/`: verification and repository setup tools.
-- `docs/`: technical setup, verification and source provenance.
-
-Third-party packages retain their licenses. No open-source license is supplied
-for this private repository; review licensing before public release. Source
-provenance is recorded in [starter-provenance.json](docs/starter-provenance.json).
-
-## Create a private project
-
-From this starter checkout, a maintainer with GitHub access and a configured Git
-identity runs:
+To run the pinned checker using an existing authenticated checkout of `neanderhq/neander_backend`, set `NEANDER_BACKEND_CHECKOUT` to its path. Run from the Assent repository with `uv` available.
 
 ```sh
-python3 scripts/repository.py create \
-  --repo neanderhq/your-project \
-  --title 'Your Project'
+(
+  set -eu
+  contract_dir=$(mktemp -d)
+  trap 'rm -r -- "$contract_dir"' EXIT
+  git -C "$NEANDER_BACKEND_CHECKOUT" archive ecbc9a66e92f53e465482161ff3635ad2ced45b2 shared |
+    tar -xf - -C "$contract_dir"
+  uv run --isolated --no-project --with "$contract_dir/shared[templates]" \
+    neander-template check "$PWD" --json
+)
 ```
 
-The tool creates a private repository, initializes its name/provenance and applies
-required CI and branch settings with zero required approvals. CODEOWNERS contains
-no owner rules, so new clone PRs do not automatically request anyone's review.
-Setup rejects active CODEOWNERS rules. The tool does not invite collaborators.
-Verify green CI and the intended account's Neander repository access before handoff. See
-[technical kickoff](docs/kickoff.md). The reusable starter itself stays private.
+For full local contract verification, supply `NEANDER_TEMPLATE_TEST_DATABASE_URL` for a disposable PostgreSQL database and replace `check` with `verify` in the command above. It builds the deployment image, applies the migration, runs the seed and exercises the built image. Managed preview and a normally published instance each need their own provider and acceptance run.

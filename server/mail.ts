@@ -1,0 +1,117 @@
+import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
+import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
+import type { PoolClient } from "pg";
+import { database } from "./db";
+import type { MailContent, MailKind } from "./mail-template";
+
+type Encrypted = {iv: string; body: string; tag: string};
+const base64 = (data: Uint8Array) => Buffer.from(data).toString("base64url");
+
+function key() {
+  const secret = process.env.ASSENT_OUTBOX_SECRET;
+  if (!secret || secret.length < 32) throw new Error("Missing managed outbox secret.");
+  return createHash("sha256").update(secret).digest();
+}
+
+function encrypt(id: string, value: MailContent): Encrypted {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv("aes-256-gcm", key(), iv);
+  cipher.setAAD(Buffer.from(id));
+  const body = Buffer.concat([cipher.update(JSON.stringify(value), "utf8"), cipher.final()]);
+  return {iv: base64(iv), body: base64(body), tag: base64(cipher.getAuthTag())};
+}
+
+function decrypt(id: string, value: Encrypted): MailContent {
+  const decipher = createDecipheriv("aes-256-gcm", key(), Buffer.from(value.iv, "base64url"));
+  decipher.setAAD(Buffer.from(id));
+  decipher.setAuthTag(Buffer.from(value.tag, "base64url"));
+  return JSON.parse(Buffer.concat([decipher.update(Buffer.from(value.body, "base64url")), decipher.final()]).toString("utf8"));
+}
+
+export async function queueMail(db: PoolClient, input: {
+  kind: MailKind; recipient: string; content: MailContent; key: string; expires: Date;
+  workspace?: string; relatedId?: string; revision?: number;
+}) {
+  const id = randomUUID();
+  await db.query(
+    "insert into outbox (id, workspace_id, kind, dedupe_key, recipient, payload, expires_at, related_id, related_revision) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) on conflict (dedupe_key) do nothing",
+    [id, input.workspace ?? null, input.kind, input.key, input.recipient, encrypt(id, input.content), input.expires, input.relatedId ?? null, input.revision ?? null],
+  );
+}
+
+type MailJob = {
+  id: string; recipient: string; payload: Encrypted; attempts: number;
+};
+
+function messageText(error: unknown) {
+  if (typeof error === "object" && error && "name" in error && typeof error.name === "string") {
+    return error.name.replace(/[^a-zA-Z0-9_ -]/g, "").slice(0, 70);
+  }
+  return "Provider response unavailable";
+}
+
+export async function dispatchMail(workspace: string | null, keyPrefix?: string) {
+  const db = database();
+  const sender = process.env.NEANDER_EMAIL_FROM;
+  const configuration = process.env.AWS_SES_CONFIGURATION_SET;
+  const region = process.env.AWS_REGION;
+  if (!sender || !configuration || !region) return;
+  const ses = new SESv2Client({ region, maxAttempts: 1 });
+  try {
+    await db.query(
+      "update outbox set status='unknown', payload=null, last_error='Send acknowledgement unavailable' where status='sending' and touched_at < now()-interval '3 minutes' and workspace_id is not distinct from $1",
+      [workspace],
+    );
+    await db.query(
+      "update outbox set status='obsolete', payload=null where status in ('queued','retry') and workspace_id is not distinct from $1 and (expires_at <= now() " +
+      "or (kind='review' and not exists (select 1 from requests r join request_revisions v on v.request_id=r.id and v.revision=r.current_revision join members m on m.id=v.reviewer_id where r.id=related_id and r.current_revision=related_revision and m.active and m.email=recipient and not exists(select 1 from decisions d where d.request_id=r.id and d.revision=r.current_revision))) " +
+      "or (kind='invite' and not exists (select 1 from invites i where i.id=related_id and i.accepted_at is null and i.revoked_at is null)))",
+      [workspace],
+    );
+    for (let count = 0; count < 12; count++) {
+      const { rows: [job] } = await db.query<MailJob>(
+        "update outbox set status='sending', attempts=attempts+1, touched_at=now() where id = (select id from outbox where workspace_id is not distinct from $1 and status in ('queued','retry') and next_at<=now() and expires_at>now() and ($2::text is null or dedupe_key=$2) order by next_at for update skip locked limit 1) returning id,recipient,payload,attempts",
+        [workspace,keyPrefix ?? null],
+      );
+      if (!job) return;
+      let content: MailContent;
+      try {
+        content = decrypt(job.id, job.payload);
+      } catch {
+        await db.query("update outbox set status='failed',payload=null,last_error='Stored message unavailable' where id=$1 and status='sending'", [job.id]);
+        continue;
+      }
+      let messageId: string | undefined;
+      try {
+        const result = await ses.send(new SendEmailCommand({
+          FromEmailAddress: sender, ConfigurationSetName: configuration,
+          Destination: { ToAddresses: [job.recipient] }, EmailTags: [{ Name: "assent_job", Value: job.id }],
+          Content: { Simple: { Subject: { Charset: "UTF-8", Data: content.subject },
+            Body: { Html: { Charset: "UTF-8", Data: content.html }, Text: { Charset: "UTF-8", Data: content.text } } } },
+        }), { abortSignal: AbortSignal.timeout(20_000) });
+        messageId = result.MessageId;
+      } catch (error) {
+        const code = messageText(error);
+        const http = (error as { $metadata?: { httpStatusCode?: number } } | null)?.$metadata?.httpStatusCode;
+        const declined = http !== undefined && http >= 400 && http < 500 && http !== 408;
+        const retry = declined && http === 429 && job.attempts < 4;
+        const status = retry ? "retry" : declined ? "failed" : "unknown";
+        await db.query(
+          "update outbox set status=$2,last_error=$3,touched_at=now(),next_at=now()+make_interval(secs => $4),payload=case when $2='retry' then payload end where id=$1 and status='sending'",
+          [job.id,status,code,60 * 2 ** (job.attempts - 1)],
+        );
+        continue;
+      }
+      await db.query(
+        "update outbox set status=$2, message_id=$3, payload=null, touched_at=now(), last_error=$4 where id=$1 and status='sending'",
+        [job.id,messageId ? "accepted" : "unknown",messageId ?? null,messageId ? null : "No SES message ID in response"],
+      );
+    }
+  } finally {
+    ses.destroy();
+  }
+}
+
+export function reportMailFailure(error: unknown) {
+  console.error("Assent outbound processing interrupted:", messageText(error));
+}
