@@ -74,11 +74,7 @@ async function accountMail(kind: "verify"|"reset", email: string, returnTo: stri
     if (kind === "reset") nativeLink = await client.generatePasswordResetLink(email);
     else nativeLink = await client.generateEmailVerificationLink(email);
   } catch (error) {
-    const code = (error as {code?: unknown})?.code;
-    if (kind === "reset" && code === "auth/user-not-found") return null;
-    if (typeof code === "string" && /^(auth|app)\/[a-z0-9-]{1,60}$/.test(code)) {
-      console.warn("Assent managed account link generation failed:",code);
-    }
+    if (kind === "reset" && (error as {code?:string})?.code === "auth/user-not-found") return null;
     throw new AppError(503, "The account email could not be prepared. Try again shortly.");
   }
   const native = new URL(nativeLink);
