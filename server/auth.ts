@@ -1,6 +1,7 @@
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { createHash, randomBytes } from "node:crypto";
+import { reportAccountLinkFailure } from "./auth-link-diagnostic";
 import { appOrigin, publicAuthConfig } from "./config";
 import { database, transaction } from "./db";
 import { AppError } from "./errors";
@@ -74,7 +75,7 @@ async function accountMail(kind: "verify"|"reset", email: string, returnTo: stri
     if (kind === "reset") nativeLink = await client.generatePasswordResetLink(email);
     else nativeLink = await client.generateEmailVerificationLink(email);
   } catch (error) {
-    if (kind === "reset" && (error as {code?:string})?.code === "auth/user-not-found") return null;
+    if (!reportAccountLinkFailure(kind,error)) return null;
     throw new AppError(503, "The account email could not be prepared. Try again shortly.");
   }
   const native = new URL(nativeLink);
