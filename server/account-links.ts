@@ -4,8 +4,11 @@ import { AppError } from "./errors";
 
 const cloudScope = "https://www.googleapis.com/auth/cloud-platform";
 const accountLinkPath = "/cloud/auth/account-link";
+const mintDeadlineMs = 10_000;
+const iamTransport = { timeout: 7_000, retryConfig: { retry: 0 } };
 const invalid = () => new AppError(503, "The account email could not be prepared. Try again shortly.");
-let cachedClient: { audience: string; client: IdTokenClient } | undefined;
+type WorkloadClient = { audience: string; client: Promise<IdTokenClient>; mint?: Promise<Headers> };
+let cachedClient: WorkloadClient | undefined;
 
 function endpoint() {
   const configured = process.env.NEANDER_AUTH_ACCOUNT_LINK_URL;
@@ -18,8 +21,7 @@ function endpoint() {
   return url.toString();
 }
 
-async function workloadClient(audience: string) {
-  if (cachedClient?.audience === audience) return cachedClient.client;
+async function createClient(audience: string) {
   const adc = process.env.GOOGLE_APPLICATION_CREDENTIALS;
   let client: IdTokenClient;
   if (adc) {
@@ -32,22 +34,48 @@ async function workloadClient(audience: string) {
         !source.credential_source?.executable) throw invalid();
     delete source.service_account_impersonation_url;
     delete source.service_account_impersonation;
-    const federated = ExternalAccountClient.fromJSON({ ...source, scopes: [cloudScope] });
+    const federated = ExternalAccountClient.fromJSON({
+      ...source, scopes: [cloudScope], transporterOptions: iamTransport,
+    });
     if (!federated) throw invalid();
     const account = new Impersonated({ sourceClient: federated, targetPrincipal: target[1], targetScopes: [cloudScope], delegates: [] });
     client = new IdTokenClient({ targetAudience: audience, idTokenProvider: account });
   } else {
     client = await new GoogleAuth({ authClient: new Compute() }).getIdTokenClient(audience);
   }
-  cachedClient = { audience, client };
   return client;
+}
+
+function workloadHeaders(audience: string) {
+  if (cachedClient?.audience !== audience) {
+    const workload = { audience, client: createClient(audience) };
+    cachedClient = workload;
+    void workload.client.catch(() => {
+      if (cachedClient === workload) cachedClient = undefined;
+    });
+  }
+  const workload = cachedClient;
+  if (workload.mint) return workload.mint;
+  const result = Promise.withResolvers<Headers>();
+  workload.mint = result.promise;
+  // The SDK supports an IAM transport timeout. Its STS and attached Compute
+  // metadata calls do not expose caller cancellation. Coalesce those calls
+  // until they settle so a timeout cannot start additional work in flight.
+  const deadline = setTimeout(() => result.reject(invalid()), mintDeadlineMs);
+  deadline.unref();
+  void workload.client.then(client => client.getRequestHeaders()).then(
+    result.resolve, result.reject,
+  ).finally(() => {
+    clearTimeout(deadline);
+    workload.mint = undefined;
+  });
+  return result.promise;
 }
 
 export async function accountActionCode(purpose: "verify" | "reset", email: string) {
   try {
     const url = endpoint();
-    const client = await workloadClient(url);
-    const headers = await client.getRequestHeaders();
+    const headers = new Headers(await workloadHeaders(url));
     headers.set("Content-Type", "application/json");
     const response = await fetch(url, {
       method: "POST", headers, body: JSON.stringify({purpose, email}),
