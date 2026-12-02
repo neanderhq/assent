@@ -1,6 +1,44 @@
 import assert from "node:assert/strict";
+import { once } from "node:events";
+import { createServer, request as send } from "node:http";
 
 export const authProject="demo-assent";
+
+export async function authFixture(port) {
+  const generatedActions=new Set();
+  const proxy=createServer(async (request,response)=>{
+    function forward(body) {
+      const upstream=send({hostname:"127.0.0.1",port,path:request.url,method:request.method,headers:request.headers},result=>{
+        response.writeHead(result.statusCode,result.headers);
+        result.pipe(response);
+      });
+      upstream.on("error",()=>response.writeHead(502).end());
+      if(body) upstream.end(body);
+      else request.pipe(upstream);
+    }
+    if (!request.url.endsWith(":sendOobCode")) return forward();
+    try {
+      const chunks=[];
+      for await (const chunk of request) chunks.push(chunk);
+      const body=Buffer.concat(chunks);
+      const action=JSON.parse(body);
+      // Real Identity Platform rejects unregistered continue URLs. The emulator allows them.
+      if (action.continueUrl) {
+        response.writeHead(400,{"Content-Type":"application/json"});
+        response.end(JSON.stringify({error:{code:400,message:"UNAUTHORIZED_DOMAIN"}}));
+        return;
+      }
+      if (action.returnOobLink) generatedActions.add(action.requestType);
+      forward(body);
+    } catch {
+      response.writeHead(400).end();
+    }
+  });
+  proxy.listen(0,"0.0.0.0");
+  await once(proxy,"listening");
+  return {port:proxy.address().port,generatedActions,close:()=>proxy.close()};
+}
+
 export async function newFixtureTenant(host) {
   for(let count=0; count<100; count++) {
     try {

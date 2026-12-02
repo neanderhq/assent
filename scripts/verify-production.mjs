@@ -9,7 +9,7 @@ import { chromium, expect } from "@playwright/test";
 import pg from "pg";
 import { freePort,waitReady } from "./test-server.mjs";
 import { approvalJourney } from "./approval-journey.mjs";
-import { authProject,newFixtureTenant,seedFixtureIdentities } from "./firebase-fixture.mjs";
+import { authFixture,authProject,newFixtureTenant,seedFixtureIdentities } from "./firebase-fixture.mjs";
 import { captureMail,exerciseQueue } from "./mail-evidence.mjs";
 import { storageFixture } from "./gcs-fixture.mjs";
 import { finishUI, inspectUI } from "./ui-evidence.mjs";
@@ -26,7 +26,7 @@ const databaseUrl=(at,port)=>"postgresql://assent:"+testPassword+"@"+at+":"+port
 const port=await freePort();
 const origin="http://127.0.0.1:"+port;
 const image=process.env.NEANDER_TEMPLATE_IMAGE || "assent:ci";
-let app,appContainer,emulator,db,browser,ses,storage;
+let app,appContainer,emulator,db,browser,ses,storage,identity;
 let postgres,hostPg,authPort,gcsPort;
 
 function startContainer(part,args) {
@@ -93,11 +93,12 @@ try {
   let authError;
   emulator.on("error",error=>{authError=error;});
   const tenant=await newFixtureTenant("127.0.0.1:"+authPort).catch(error=>{throw authError ?? error;});
+  identity=await authFixture(authPort);
   ses=await sesFixture();
   const environment={
     NODE_ENV:"production",HOSTNAME:local?"127.0.0.1":"0.0.0.0",PORT:String(port),
     APP_ORIGIN:origin,DATABASE_URL:databaseUrl(host,hostPg),ASSENT_OUTBOX_SECRET:"only for this disposable automated verification",
-    FIREBASE_AUTH_EMULATOR_HOST:host+":"+authPort,NEANDER_AUTH_PROJECT_ID:authProject,NEANDER_AUTH_TENANT_ID:tenant,
+    FIREBASE_AUTH_EMULATOR_HOST:host+":"+identity.port,NEANDER_AUTH_PROJECT_ID:authProject,NEANDER_AUTH_TENANT_ID:tenant,
     NEANDER_AUTH_API_KEY:authProject,NEANDER_AUTH_DOMAIN:authProject+".firebaseapp.com",
     GOOGLE_CLOUD_PROJECT:authProject,NEANDER_STORAGE_BUCKET:"assent-fixture-bucket",
     STORAGE_EMULATOR_HOST:"http://"+host+":"+storage.port,AWS_ENDPOINT_URL:ses.endpoint.replace("127.0.0.1",host),
@@ -116,6 +117,7 @@ try {
     await until(()=>db.query("select 1"),"Postgres did not restart.");
     await startApp(environment);
   }});
+  assert.deepEqual(identity.generatedActions,new Set(["VERIFY_EMAIL","PASSWORD_RESET"]));
   // The journey receives the original pool and completes its query assertions before restart.
   await exerciseQueue({db,workspace:space,admin,ses,origin});
   await captureMail(browser,payloads,origin);
@@ -219,6 +221,7 @@ try {
   await db?.end();
   ses?.close();
   storage?.close();
+  identity?.close();
   await stopProcess(app);
   await stopProcess(emulator);
   for(const name of containerNames.reverse()) {
