@@ -149,6 +149,7 @@ try {
   await gallery.keyboard.press("Escape");
   await expect(navToggle).toBeFocused();
   for(const target of [
+    navToggle,
     gallery.getByRole("button",{name:"View settings",exact:true}),
     gallery.getByRole("button",{name:/Sorted by/}),
     gallery.getByRole("checkbox",{name:/^Select ac080000/}).first(),
@@ -157,9 +158,9 @@ try {
     assert.equal(await target.evaluate(element=>{
       const {x,y,width,height}=element.getBoundingClientRect();
       if(width<44 || height<44)return false;
-      return [[-21,0],[21,0],[0,-21],[0,21]].every(([dx,dy])=>
+      return [-21,0,21].every(dx=>[-21,0,21].every(dy=>
         element.contains(document.elementFromPoint(x+width/2+dx,y+height/2+dy)),
-      );
+      ));
     }),true,await target.getAttribute("aria-label") ?? "The control needs a reachable 44px touch area.");
   }
   const requestLink=gallery.getByRole("button",{name:"Design collaboration licenses",exact:true});

@@ -216,6 +216,7 @@
     width: 44px;
     height: 44px;
     border: 0;
+    border-radius: 0;
     background: transparent;
     box-shadow: none;
   }
@@ -246,17 +247,18 @@
   .at-pack .at-workspace__navigation:not(.is-open) { visibility: hidden; }
   .at-pack .at-collection-toolbar .at-block-button,
   .at-pack .at-collection-toolbar .at-block-select__trigger,
-  .at-pack .at-filter-toolbar .at-block-button {
-    min-height: 44px;
-    min-width: 44px;
+  .at-pack .at-filter-toolbar .at-block-button,
+  .at-pack .at-workspace__menu-button {
+    min-height: 48px;
+    min-width: 48px;
   }
   .assent-close-navigation {
     position: fixed;
     top: 10px;
-    left: min(calc(min(272px, 85vw) + 10px), calc(100vw - 54px));
+    left: min(calc(min(272px, 85vw) + 10px), calc(100vw - 58px));
     z-index: 54;
-    width: 44px;
-    height: 44px;
+    width: 48px;
+    height: 48px;
     padding: 0;
   }
 }
