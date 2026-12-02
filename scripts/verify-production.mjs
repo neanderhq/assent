@@ -148,12 +148,7 @@ try {
   await expect(gallery.getByRole("button",{name:"Close workspace navigation"})).toBeVisible();
   await gallery.keyboard.press("Escape");
   await expect(navToggle).toBeFocused();
-  for(const target of [
-    navToggle,
-    gallery.getByRole("button",{name:"View settings",exact:true}),
-    gallery.getByRole("button",{name:/Sorted by/}),
-    gallery.getByRole("checkbox",{name:/^Select ac080000/}).first(),
-  ]) {
+  const phoneHitArea=async (target)=>{
     await target.scrollIntoViewIfNeeded();
     assert.equal(await target.evaluate(element=>{
       const {x,y,width,height}=element.getBoundingClientRect();
@@ -162,13 +157,21 @@ try {
         element.contains(document.elementFromPoint(x+width/2+dx,y+height/2+dy)),
       ));
     }),true,await target.getAttribute("aria-label") ?? "The control needs a reachable 44px touch area.");
-  }
+  };
+  for(const target of [
+    navToggle,
+    gallery.getByRole("button",{name:"View settings",exact:true}),
+    gallery.getByRole("button",{name:/Sorted by/}),
+    gallery.getByRole("checkbox",{name:/^Select ac080000/}).first(),
+  ]) await phoneHitArea(target);
   const requestLink=gallery.getByRole("button",{name:"Design collaboration licenses",exact:true});
   await requestLink.press("Enter");
   await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeFocused();
   await gallery.keyboard.press("Shift+Tab");
   const nextRecord=gallery.getByRole("button",{name:"Next record",exact:true});
   await expect(nextRecord).toBeFocused();
+  await phoneHitArea(nextRecord);
+  await phoneHitArea(gallery.getByRole("button",{name:"Close record",exact:true}));
   assert.equal(await nextRecord.evaluate(element=>getComputedStyle(element).outlineStyle),"solid");
   await gallery.keyboard.press("Tab");
   await expect(gallery.getByRole("button",{name:"Open request",exact:true})).toBeFocused();

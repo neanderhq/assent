@@ -191,15 +191,17 @@
   .at-pack [data-slot=select-trigger],
   [data-slot=select-item],
   .at-pack .at-nav-row,
-  .at-pack .at-workspace__menu-button { min-height: 44px; }
+  .at-pack .at-workspace__menu-button { min-height: 48px; }
   .at-pack .at-workspace__menu-button,
   .at-pack .at-framework__icon-button { min-width: 44px; }
 }
 @media (max-width: 720px) {
   .at-pack [data-slot=button][aria-label],
   .at-pack [data-slot=select-trigger],
-  [data-slot=dialog-close] { min-width: 44px; }
-  [data-slot=dialog-close] { min-height: 44px; display: grid; place-items: center; }
+  .assent-auth [data-slot=button],
+  [data-slot=dialog-close] { min-width: 48px; }
+  .assent-auth [data-slot=button], .assent-auth [data-slot=input] { min-height: 48px; }
+  [data-slot=dialog-close] { min-height: 48px; display: grid; place-items: center; }
 }
 @media (max-width: 640px) {
   .at-pack .at-data-table .at-table tbody tr:not(.at-data-table__group):has(>td.at-data-table__select)>td[data-primary=true] { padding-right: 48px; }
@@ -248,6 +250,7 @@
   .at-pack .at-collection-toolbar .at-block-button,
   .at-pack .at-collection-toolbar .at-block-select__trigger,
   .at-pack .at-filter-toolbar .at-block-button,
+  .at-pack .at-framework__record-navigation button,
   .at-pack .at-workspace__menu-button {
     min-height: 48px;
     min-width: 48px;
