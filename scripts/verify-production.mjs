@@ -93,13 +93,15 @@ try {
   let authError;
   emulator.on("error",error=>{authError=error;});
   const tenant=await newFixtureTenant("127.0.0.1:"+authPort).catch(error=>{throw authError ?? error;});
-  identity=await authFixture(authPort);
+  identity=await authFixture(authPort,tenant);
   ses=await sesFixture();
   const environment={
     NODE_ENV:"production",HOSTNAME:local?"127.0.0.1":"0.0.0.0",PORT:String(port),
     APP_ORIGIN:origin,DATABASE_URL:databaseUrl(host,hostPg),ASSENT_OUTBOX_SECRET:"only for this disposable automated verification",
     FIREBASE_AUTH_EMULATOR_HOST:host+":"+identity.port,NEANDER_AUTH_PROJECT_ID:authProject,NEANDER_AUTH_TENANT_ID:tenant,
     NEANDER_AUTH_API_KEY:authProject,NEANDER_AUTH_DOMAIN:authProject+".firebaseapp.com",
+    GOOGLE_APPLICATION_CREDENTIALS:"",GCE_METADATA_HOST:host+":"+identity.port,
+    NEANDER_AUTH_ACCOUNT_LINK_URL:"http://"+host+":"+identity.port+"/cloud/auth/account-link",
     GOOGLE_CLOUD_PROJECT:authProject,NEANDER_STORAGE_BUCKET:"assent-fixture-bucket",
     STORAGE_EMULATOR_HOST:"http://"+host+":"+storage.port,AWS_ENDPOINT_URL:ses.endpoint.replace("127.0.0.1",host),
     AWS_REGION:"us-east-1",AWS_ACCESS_KEY_ID:"assent-fixture",AWS_SECRET_ACCESS_KEY:"assent-fixture",

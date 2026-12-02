@@ -15,6 +15,8 @@ Assent gives small teams one place to request and approve spending before they b
 
 Use normal Neander preview and Publish. [The Compose recipe](.neander/compose.yaml) declares the managed Neon database, Identity Platform tenant, private storage and outbound email. It also binds the current environment URL and an app-owned outbox encryption secret. The existing [container entrypoint](.neander/entrypoint.sh) loads the environment bundle. Assent uses the public URL binding for links in invitations, verification and reset messages, and approval notifications.
 
+Verification and reset mail require the managed account-link URL. Assent authenticates to it using the preview service account or the published Cloud Run identity. Google issues and redeems the code. Assent renders both versions of the email and sends through its existing outbox.
+
 The [Drizzle migration](drizzle/0000_assent.sql) defines workspaces, memberships, approvals by revision, purchase orders, sessions and the delivery outbox. Provider acceptance means SES accepted the message for delivery. A known throttling response may be retried with the same payload. An uncertain acknowledgement is recorded for inspection in the workspace’s **Email activity**.
 
 ## Development and verification

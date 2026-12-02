@@ -21,6 +21,11 @@ x-neander:
     root_probe: /
   environment:
     - service: web
+      name: NEANDER_AUTH_ACCOUNT_LINK_URL
+      required: false
+      source: provisioned
+      provider: IdentityPlatform
+    - service: web
       name: DATABASE_URL
       required: true
       source: provisioned

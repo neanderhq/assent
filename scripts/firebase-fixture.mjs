@@ -4,34 +4,60 @@ import { createServer, request as send } from "node:http";
 
 export const authProject="demo-assent";
 
-export async function authFixture(port) {
+export async function authFixture(port,tenant) {
   const generatedActions=new Set();
+  const endpoint="/cloud/auth/account-link";
+  const json=(response,status,value)=>response.writeHead(status,{"Content-Type":"application/json"}).end(JSON.stringify(value));
+  const expires=Math.floor(Date.now()/1000)+3600;
+  const workloadToken=host=>{
+    const payload=Buffer.from(JSON.stringify({aud:"http://"+host+endpoint,exp:expires})).toString("base64url");
+    return "fixture."+payload+".signature";
+  };
   const proxy=createServer(async (request,response)=>{
-    function forward(body) {
+    function forward() {
       const upstream=send({hostname:"127.0.0.1",port,path:request.url,method:request.method,headers:request.headers},result=>{
         response.writeHead(result.statusCode,result.headers);
         result.pipe(response);
       });
       upstream.on("error",()=>response.writeHead(502).end());
-      if(body) upstream.end(body);
-      else request.pipe(upstream);
+      request.pipe(upstream);
     }
-    if (!request.url.endsWith(":sendOobCode")) return forward();
+    const url=new URL(request.url,"http://"+request.headers.host);
+    if (url.pathname==="/computeMetadata/v1/instance/service-accounts/default/identity") {
+      const audience=url.searchParams.get("audience");
+      if (request.headers["metadata-flavor"]!=="Google" || audience!==url.origin+endpoint) return response.writeHead(403).end();
+      return response.writeHead(200,{"Metadata-Flavor":"Google"}).end(workloadToken(url.host));
+    }
+    if (url.pathname.endsWith(":sendOobCode")) {
+      return json(response,403,{error:{message:"PERMISSION_DENIED"}});
+    }
+    if (url.pathname!==endpoint) return forward();
     try {
+      if (request.method!=="POST" || request.headers.authorization!=="Bearer "+workloadToken(url.host)) {
+        return json(response,401,{status:"denied"});
+      }
       const chunks=[];
       for await (const chunk of request) chunks.push(chunk);
-      const body=Buffer.concat(chunks);
-      const action=JSON.parse(body);
-      // Real Identity Platform rejects unregistered continue URLs. The emulator allows them.
-      if (action.continueUrl) {
-        response.writeHead(400,{"Content-Type":"application/json"});
-        response.end(JSON.stringify({error:{code:400,message:"UNAUTHORIZED_DOMAIN"}}));
-        return;
+      const {purpose,email,...other}=JSON.parse(Buffer.concat(chunks));
+      const requestType={verify:"VERIFY_EMAIL",reset:"PASSWORD_RESET"}[purpose];
+      if (!requestType || typeof email!=="string" || Object.keys(other).length) return json(response,422,{status:"invalid_request"});
+      const upstream=await fetch(
+        "http://127.0.0.1:"+port+"/identitytoolkit.googleapis.com/v1/projects/"+authProject+"/tenants/"+tenant+"/accounts:sendOobCode",{
+          method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer owner"},
+          body:JSON.stringify({requestType,email,returnOobLink:true}),
+        },
+      );
+      const value=await upstream.json();
+      if (!upstream.ok) {
+        if (value?.error?.message==="EMAIL_NOT_FOUND") return json(response,200,{status:"no_action"});
+        return json(response,503,{status:"unavailable"});
       }
-      if (action.returnOobLink) generatedActions.add(action.requestType);
-      forward(body);
+      const code=new URL(value.oobLink).searchParams.get("oobCode");
+      if (!code) return json(response,503,{status:"unavailable"});
+      generatedActions.add(requestType);
+      return json(response,200,{status:"issued",code});
     } catch {
-      response.writeHead(400).end();
+      return json(response,503,{status:"unavailable"});
     }
   });
   proxy.listen(0,"0.0.0.0");
