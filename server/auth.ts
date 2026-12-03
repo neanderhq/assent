@@ -3,6 +3,7 @@ import { getAuth } from "firebase-admin/auth";
 import { createHash, randomBytes } from "node:crypto";
 import { accountActionCode } from "./account-links";
 import { appOrigin, publicAuthConfig } from "./config";
+import { checkCredentials, credentialSource } from "./credential-limits";
 import { database, transaction } from "./db";
 import { AppError } from "./errors";
 import { queueMail } from "./mail";
@@ -55,8 +56,8 @@ function accountDigest(email: string) {
   return createHash("sha256").update(email).digest("hex");
 }
 
-async function limit(kind: string, email: string, max: number) {
-  const key = kind + ":" + accountDigest(email);
+async function limit(kind: string, subject: string, max: number) {
+  const key = kind + ":" + accountDigest(subject);
   const {rows:[count]} = await database().query<{attempts:number}>(
     "insert into auth_limits (key,attempts) values ($1,1) on conflict(key) do update set attempts=case when auth_limits.window_start<now()-interval '15 minutes' then 1 else auth_limits.attempts+1 end,window_start=case when auth_limits.window_start<now()-interval '15 minutes' then now() else auth_limits.window_start end returning attempts",
     [key],
@@ -81,9 +82,12 @@ async function accountMail(kind: "verify"|"reset", email: string, returnTo: stri
   return key;
 }
 
-export async function authenticate(mode: "signin"|"signup"|"resend", email: string, password: string, returnTo?: string) {
-  if (!await limit("credentials",email,12)) throw new AppError(429,"Too many attempts. Try again in 15 minutes.");
-  const {idToken} = await provider(mode === "signup" ? "signUp" : "signInWithPassword",{email,password,returnSecureToken:true});
+export async function authenticate(mode: "signin"|"signup"|"resend", email: string, password: string, headers: Headers, returnTo?: string) {
+  const credentials = await checkCredentials(credentialSource(headers),email,limit,() =>
+    provider(mode === "signup" ? "signUp" : "signInWithPassword",{email,password,returnSecureToken:true}),
+  );
+  if (!credentials) throw new AppError(429,"Too many attempts. Try again in 15 minutes.");
+  const {idToken} = credentials;
   if (!idToken) throw new AppError(503,"Managed sign-in returned no session.");
   const client = tenant();
   const token = await client.verifyIdToken(idToken);

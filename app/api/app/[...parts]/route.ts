@@ -122,7 +122,7 @@ export async function POST(req: NextRequest, context: Context) {
       }
       if (space === "signin" || space === "signup" || space === "resend") {
         const input = z.object({email:emailAddress,password:space === "signup" ? password : z.string().min(1).max(128),returnTo:z.string().optional()}).parse(await jsonBody(req));
-        const auth = await authenticate(space,input.email,input.password,input.returnTo);
+        const auth = await authenticate(space,input.email,input.password,req.headers,input.returnTo);
         if (!auth.verified) {
           if (auth.key) drain(null);
           return result({verified:false,queued:auth.queued});
