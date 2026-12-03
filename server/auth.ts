@@ -20,7 +20,9 @@ function tenant() {
   return getAuth(firebase).tenantManager().authForTenant(tenantId);
 }
 
-type TokenResponse = {idToken?:string};
+type ProviderResponse = {idToken?:string;email?:string;requestType?:string};
+const invalidLink = () => new AppError(422, "This link has expired, has already been used, or belongs to another environment.");
+
 async function provider(method: string, input: Record<string, unknown>) {
   const {apiKey,tenantId} = publicAuthConfig();
   const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
@@ -37,11 +39,10 @@ async function provider(method: string, input: Record<string, unknown>) {
   if (!response.ok) {
     if (response.status === 429) throw new AppError(429, "Too many attempts. Try again later.");
     if (response.status >= 500) throw new AppError(503, "Managed sign-in is temporarily unavailable.");
-    if (method === "update" || method === "resetPassword") throw new AppError(422, "This link has expired, has already been used, or belongs to another environment.");
-    if (method === "signUp") throw new AppError(422, "Could not create the account. Try signing in if you already have one, or choose a stronger password.");
+    if (method === "update" || method === "resetPassword") throw invalidLink();
     throw new AppError(401, "Email or password is incorrect.");
   }
-  return await response.json() as TokenResponse;
+  return await response.json() as ProviderResponse;
 }
 
 export function safeReturn(value?: string) {
@@ -81,18 +82,27 @@ async function accountMail(kind: "verify"|"reset", email: string, returnTo: stri
   return key;
 }
 
-export async function authenticate(mode: "signin"|"signup"|"resend", email: string, password: string, returnTo?: string) {
+export async function requestEnrollment(email: string, returnTo?: string) {
   if (!await limit("credentials",email,12)) throw new AppError(429,"Too many attempts. Try again in 15 minutes.");
-  const {idToken} = await provider(mode === "signup" ? "signUp" : "signInWithPassword",{email,password,returnSecureToken:true});
+  const client = tenant();
+  try {
+    await client.createUser({email});
+  } catch (error) {
+    if ((error as {code?:string})?.code !== "auth/email-already-exists") throw error;
+    const user = await client.getUserByEmail(email);
+    if (user.emailVerified || user.disabled) return null;
+  }
+  return accountMail("verify",email,safeReturn(returnTo));
+}
+
+export async function authenticate(email: string, password: string) {
+  if (!await limit("credentials",email,12)) throw new AppError(429,"Too many attempts. Try again in 15 minutes.");
+  const {idToken} = await provider("signInWithPassword",{email,password,returnSecureToken:true});
   if (!idToken) throw new AppError(503,"Managed sign-in returned no session.");
   const client = tenant();
   const token = await client.verifyIdToken(idToken);
   if (!token.email || token.email.toLowerCase() !== email) throw new AppError(401,"Managed sign-in could not verify this email address.");
-  if (!token.email_verified) {
-    const key = mode !== "signin" ? await accountMail("verify",email,safeReturn(returnTo)) : null;
-    return {verified:false as const, queued:!!key, key};
-  }
-  if (mode === "resend") return {verified:false as const, queued:false, key:null};
+  if (!token.email_verified) return {verified:false as const};
   if (Date.now()/1000 - token.auth_time > 300) throw new AppError(401,"Sign in again to continue.");
   const cookie = randomBytes(32).toString("base64url");
   await database().query(
@@ -128,10 +138,28 @@ export async function resetEmail(email: string, returnTo?: string) {
   return accountMail("reset",email,safeReturn(returnTo));
 }
 
-export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code: string, password?: string) {
-  if (mode === "verifyEmail") {
-    await provider("update",{oobCode:code});
-  } else {
+export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code: string, password: string) {
+  if (mode === "resetPassword") {
     await provider("resetPassword",{oobCode:code,newPassword:password});
+    return;
+  }
+
+  const {email,requestType} = await provider("resetPassword",{oobCode:code});
+  if (!email || requestType !== "VERIFY_EMAIL") throw invalidLink();
+
+  const db = await database().connect();
+  try {
+    // Serialize completion for this mailbox while committing session removal before activation.
+    await db.query("select pg_advisory_lock(hashtextextended($1,0))",["enrollment:" + email.toLowerCase()]);
+    const client = tenant();
+    const user = await client.getUserByEmail(email);
+    if (user.emailVerified || user.disabled) throw invalidLink();
+
+    await client.updateUser(user.uid,{password});
+    await client.revokeRefreshTokens(user.uid);
+    await db.query("delete from sessions where user_id=$1",[user.uid]);
+    await provider("update",{oobCode:code});
+  } finally {
+    db.release(true);
   }
 }

@@ -37,22 +37,23 @@ export function AccountEntry({returnTo,invite=false,initialMode="signin"}:{retur
         setReset(true);
         return;
       }
-      const answer = await api<{verified:boolean;queued?:boolean}>("/auth/" + (mode === "verify" ? "resend" : mode),{email,password,returnTo});
+      const answer = await api<{verified:boolean;queued?:boolean}>("/auth/" + (mode === "verify" ? "resend" : mode),
+        mode === "signin" ? {email,password} : {email,returnTo});
       if (answer.verified) {
         navigateFresh(returnTo);
         return;
       }
-      setVerification(answer.queued ? "Verification email queued. Open the link in your inbox, then sign in."
-        : "Verify your address, or request a fresh email below.");
+      setVerification(answer.queued ? "Open the link in your inbox to confirm your email and choose a password."
+        : "Check your inbox, request a fresh link, or sign in if you already have an account.");
+      setPassword("");
       setMode("verify");
     });
   }
   return <AuthSurface title={titles[mode]} description={subtitles[mode]}>
     <form className="space-y-4" onSubmit={send}>
       {mode !== "verify" && !reset && <TextField id="email" label="Work email" type="email" autoComplete="email" value={email} onChange={(event)=>setEmail(event.target.value)} required/>}
-      {(mode === "signin" || mode === "signup") && <TextField id="password" label="Password" type="password" value={password}
-        autoComplete={mode === "signup" ? "new-password" : "current-password"} minLength={mode === "signup" ? 8 : 1}
-        hint={mode === "signup" ? "Use at least 8 characters." : undefined} onChange={(event)=>setPassword(event.target.value)} required/>}
+      {mode === "signin" && <TextField id="password" label="Password" type="password" value={password}
+        autoComplete="current-password" onChange={(event)=>setPassword(event.target.value)} required/>}
       <Message error={submit.error} notice={reset ? "If this account exists, a reset email has been requested." : undefined}/>
       {!reset && <Button type="submit" className="w-full" disabled={submit.busy}>
         {submit.busy ? "Please wait…" : {signin:"Sign in",signup:"Create account",forgot:"Request reset",verify:"Resend verification"}[mode]}
@@ -73,19 +74,19 @@ export function AccountAction({search}:{search:URLSearchParams}) {
   const [done,setDone] = useState(false);
   const verify = mode === "verifyEmail";
   const valid = code && (verify || mode === "resetPassword");
-  return <AuthSurface title={done ? (verify ? "Email verified" : "Password changed") : verify ? "Verify your email" : "Choose a new password"}
+  return <AuthSurface title={done ? (verify ? "Email verified" : "Password changed") : verify ? "Choose your password" : "Choose a new password"}
     description={done ? "Sign in to continue to Assent." : undefined}>
     {!valid && <Message error="This account link is invalid. Request a new link."/>}
     {valid && !done && <form className="space-y-4" onSubmit={(event)=>{
       const form = dataFrom(event);
       void submit.run(async () => {
-        await api("/auth/action",{mode,code,password:verify ? undefined : form.get("password")});
+        await api("/auth/action",{mode,code,password:form.get("password")});
         setDone(true);
       });
     }}>
-      {!verify && <TextField id="reset-password" name="password" label="New password" type="password" minLength={8} maxLength={128} autoComplete="new-password" required/>}
+      <TextField id="reset-password" name="password" label="New password" type="password" minLength={8} maxLength={128} autoComplete="new-password" required/>
       <Message error={submit.error}/>
-      <Button type="submit" disabled={submit.busy}>{submit.busy ? "Please wait…" : verify ? "Verify email" : "Reset password"}</Button>
+      <Button type="submit" disabled={submit.busy}>{submit.busy ? "Please wait…" : verify ? "Verify email and save password" : "Reset password"}</Button>
     </form>}
     {(done || !valid) && <Button asChild><Link href={returnTo}>Continue to sign in <ArrowRight aria-hidden="true"/></Link></Button>}
   </AuthSurface>;

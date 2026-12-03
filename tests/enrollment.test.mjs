@@ -1,0 +1,93 @@
+import assert from "node:assert/strict";
+import { registerHooks } from "node:module";
+import { test } from "node:test";
+
+const email = "member@example.test";
+const initialPassword = "pending-password";
+const chosenPassword = "mailbox-owner-password";
+const code = "fixture-verification-code";
+const user = {uid:"member",email,emailVerified:false,password:initialPassword};
+let revoked = false;
+let legacySession = true;
+let used = false;
+
+const identity = {
+  getUserByEmail: async () => user,
+  updateUser: async (uid, update) => {
+    assert.equal(uid,user.uid);
+    assert.equal(user.emailVerified,false);
+    Object.assign(user,update);
+  },
+  revokeRefreshTokens: async (uid) => {
+    assert.equal(uid,user.uid);
+    revoked = true;
+  },
+  verifyIdToken: async () => ({
+    uid:user.uid,email,email_verified:user.emailVerified,auth_time:Date.now()/1000,
+  }),
+};
+
+export const getApps = () => [];
+export const initializeApp = () => ({});
+export const getApp = initializeApp;
+export const getAuth = () => ({tenantManager:() => ({authForTenant:() => identity})});
+export const publicAuthConfig = () => ({projectId:"fixture",tenantId:"fixture",apiKey:"fixture"});
+export const appOrigin = () => "https://example.test";
+export const accountActionCode = () => code;
+export const queueMail = () => {};
+export const transaction = (operation) => operation();
+export class AppError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const database = () => ({
+  query: async (sql) => {
+    if (sql.startsWith("insert into auth_limits")) return {rows:[{attempts:1}]};
+    assert.match(sql,/^insert into sessions /);
+  },
+  connect: async () => ({
+    query: async (sql, params) => {
+      if (sql.startsWith("select pg_advisory_lock")) return;
+      assert.equal(sql,"delete from sessions where user_id=$1");
+      assert.deepEqual(params,[user.uid]);
+      legacySession = false;
+    },
+    release: () => {},
+  }),
+});
+
+test("mailbox confirmation replaces a pending password before enabling sign-in", async (t) => {
+  const authUrl = new URL("../server/auth.ts",import.meta.url).href;
+  const hooks = registerHooks({
+    resolve(specifier, context, nextResolve) {
+      if (context.parentURL !== authUrl) return nextResolve(specifier,context);
+      if (specifier === "./mail-template") return nextResolve("./mail-template.ts",context);
+      return {url:import.meta.url,shortCircuit:true};
+    },
+  });
+  const {applyEmailAction,authenticate} = await import(authUrl).finally(() => hooks.deregister());
+  t.mock.method(globalThis,"fetch",async (url, options) => {
+    const method = new URL(url).pathname.split(":").at(-1);
+    const input = JSON.parse(options.body);
+    if (method === "signInWithPassword") {
+      return input.email === email && input.password === user.password
+        ? Response.json({idToken:"fixture"}) : Response.json({}, {status:400});
+    }
+    if (input.oobCode !== code || used) return Response.json({}, {status:400});
+    if (method === "resetPassword") return Response.json({email,requestType:"VERIFY_EMAIL"});
+    assert.equal(method,"update");
+    assert.equal(revoked,true);
+    assert.equal(legacySession,false);
+    user.emailVerified = true;
+    used = true;
+    return Response.json({});
+  });
+
+  await applyEmailAction("verifyEmail",code,chosenPassword);
+  await assert.rejects(authenticate(email,initialPassword),{status:401});
+  assert.equal((await authenticate(email,chosenPassword)).verified,true);
+  await assert.rejects(applyEmailAction("verifyEmail",code,initialPassword),{status:422});
+});
