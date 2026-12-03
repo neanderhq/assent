@@ -27,3 +27,17 @@ export async function transaction<T>(operation: (client: pg.PoolClient) => Promi
     client.release();
   }
 }
+
+export async function takeBudget(db: pg.PoolClient, key: string, seconds: number, max: number) {
+  const { rowCount } = await db.query(`
+    insert into auth_limits (key, window_start, attempts) values ($1, statement_timestamp(), 1)
+    on conflict (key) do update set
+      attempts = case when auth_limits.window_start <= excluded.window_start - make_interval(secs => $2)
+        then 1 else auth_limits.attempts + 1 end,
+      window_start = case when auth_limits.window_start <= excluded.window_start - make_interval(secs => $2)
+        then excluded.window_start else auth_limits.window_start end
+    where auth_limits.attempts < $3
+      or auth_limits.window_start <= excluded.window_start - make_interval(secs => $2)
+  `, [key, seconds, max]);
+  return rowCount === 1;
+}

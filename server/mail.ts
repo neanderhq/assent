@@ -1,7 +1,7 @@
 import { SESv2Client, SendEmailCommand } from "@aws-sdk/client-sesv2";
 import { createCipheriv, createDecipheriv, createHash, randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
-import { database } from "./db";
+import { database, takeBudget, transaction } from "./db";
 import type { MailContent, MailKind } from "./mail-template";
 
 type Encrypted = {iv: string; body: string; tag: string};
@@ -69,10 +69,18 @@ export async function dispatchMail(workspace: string | null, keyPrefix?: string)
       [workspace],
     );
     for (let count = 0; count < 12; count++) {
-      const { rows: [job] } = await db.query<MailJob>(
-        "update outbox set status='sending', attempts=attempts+1, touched_at=now() where id = (select id from outbox where workspace_id is not distinct from $1 and status in ('queued','retry') and next_at<=now() and expires_at>now() and ($2::text is null or dedupe_key=$2) order by next_at for update skip locked limit 1) returning id,recipient,payload,attempts",
-        [workspace,keyPrefix ?? null],
-      );
+      const job = await transaction(async (claim) => {
+        const { rows: [candidate] } = await claim.query<{id: string}>(
+          "select id from outbox where workspace_id is not distinct from $1 and status in ('queued','retry') and next_at<=now() and expires_at>now() and ($2::text is null or dedupe_key=$2) order by next_at for update skip locked limit 1",
+          [workspace,keyPrefix ?? null],
+        );
+        if (!candidate || !await takeBudget(claim, "mail-dispatch", 60, 30)) return;
+        const { rows: [job] } = await claim.query<MailJob>(
+          "update outbox set status='sending', attempts=attempts+1, touched_at=clock_timestamp() where id=$1 returning id,recipient,payload,attempts",
+          [candidate.id],
+        );
+        return job;
+      });
       if (!job) return;
       let content: MailContent;
       try {

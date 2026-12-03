@@ -2,7 +2,7 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { z } from "zod";
 import { appOrigin } from "./config";
-import { database, transaction } from "./db";
+import { database, takeBudget, transaction } from "./db";
 import { AppError, conflict, missing } from "./errors";
 import { queueMail } from "./mail";
 import { renderMail } from "./mail-template";
@@ -118,6 +118,10 @@ export async function sendInvite(id: string, actor: Actor, input: z.infer<typeof
       [id,input.email],
     );
     if (existing) throw conflict("An active invitation already exists. Revoke it before sending a new one.");
+    if (!await takeBudget(db, "invite-sender:" + digest(actor.uid), 3600, 10)
+      || !await takeBudget(db, "invite-recipient:" + digest(input.email.toLowerCase()), 900, 1)) {
+      throw new AppError(429, "Too many invitations. Try again later.");
+    }
     const invite = randomUUID();
     const token = randomBytes(32).toString("base64url");
     const expires = new Date(Date.now() + 7 * 86400_000);
