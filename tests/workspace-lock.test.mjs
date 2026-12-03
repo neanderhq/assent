@@ -67,17 +67,28 @@ function workspaceFixture(t, { afterReadMembership, onLockWait } = {}) {
   t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => membershipRows(sql, parameters, members));
   t.mock.method(pg.Pool.prototype, "connect", async () => {
     let unlock;
-    let readOnly = false;
-    let snapshot;
+    let transaction;
     return {
       release() {
         unlock?.();
+        assert.equal(transaction, undefined, "finish the transaction before releasing the client");
       },
       async query(sql, parameters) {
-        if (sql === "begin" || sql === "commit" || sql === "rollback") return {};
+        if (sql === "begin") {
+          assert.equal(transaction, undefined, "the client already has an active transaction");
+          transaction = { readOnly: false, snapshot: undefined, visible: false };
+          return {};
+        }
+        assert.ok(transaction, "client queries require an active transaction");
+        if (sql === "commit" || sql === "rollback") {
+          transaction = undefined;
+          unlock?.();
+          unlock = undefined;
+          return {};
+        }
         if (sql === "set transaction isolation level repeatable read read only") {
-          assert.equal(snapshot, undefined, "isolation must be set before the first read");
-          readOnly = true;
+          assert.equal(transaction.snapshot, undefined, "isolation must be set before the first read");
+          transaction.readOnly = true;
           return {};
         }
         if (sql.endsWith(" for update")) {
@@ -86,19 +97,25 @@ function workspaceFixture(t, { afterReadMembership, onLockWait } = {}) {
           unlock = await waiting;
           return { rows: parameters[0] === workspace ? [{ ...space }] : [] };
         }
+        const checksMembership = sql.startsWith("select id,email,name,role,active from members");
         if (!unlock) {
-          assert.ok(readOnly, "set repeatable-read isolation before the first read");
-          snapshot ??= { members: new Map(members), revisions: revisions.map((row) => ({ ...row })) };
+          assert.ok(transaction.readOnly, "set repeatable-read isolation before the first read");
+          if (checksMembership) {
+            transaction.snapshot ??= { members: new Map(members), revisions: revisions.map((row) => ({ ...row })) };
+          }
+          assert.ok(transaction.snapshot, "check membership in this transaction before reading purchase data");
         }
+        const { snapshot } = transaction;
         const purchaseRevisions = snapshot?.revisions ?? revisions;
         const [current] = purchaseRevisions;
-        if (sql.startsWith("select id,email,name,role,active from members")) {
+        if (checksMembership) {
           const result = membershipRows(sql, parameters, snapshot?.members ?? members);
           if (snapshot) afterReadMembership?.();
           return result;
         }
         if (sql.includes("from requests r")) {
           if (sql.endsWith("order by v.revision desc")) {
+            assert.ok(transaction.visible, "authorize the purchase in this transaction before reading history");
             reads.history++;
             assert.match(sql, /where r\.workspace_id=\$1 and r\.id=\$2 order by v\.revision desc$/);
             const [id, purchase] = parameters;
@@ -109,9 +126,11 @@ function workspaceFixture(t, { afterReadMembership, onLockWait } = {}) {
           const [id, role, member, purchase] = parameters;
           const visible = role === "admin" || member === current.requester_id || member === current.reviewer_id ||
             (role === "finance" && current.status === "approved");
-          return { rows: id === workspace && purchase === request && visible ? [{ ...current }] : [] };
+          transaction.visible = id === workspace && purchase === request && visible;
+          return { rows: transaction.visible ? [{ ...current }] : [] };
         }
         if (sql.startsWith("select quote_key")) {
+          assert.ok(transaction.visible, "authorize the purchase in this transaction before reading a quote");
           reads.quote++;
           const [purchase, revision] = parameters;
           if (purchase !== request || !purchaseRevisions.some((row) => row.revision === revision)) return { rows: [] };
