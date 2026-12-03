@@ -29,11 +29,23 @@ const request = "request";
 const actor = (uid) => ({ uid, email: uid + "@example.test", verified: true });
 const finance = actor("finance");
 const requester = actor("requester");
+const reviewer = actor("reviewer");
 const quote = { key: "quote", name: "Quote.pdf", type: "application/pdf" };
+const revisedQuote = { ...quote, key: "revised-quote", name: "Revised quote.pdf" };
 
-function workspaceFixture(t) {
+function workspaceFixture(t, { afterReadMembership, onLockWait } = {}) {
   const space = { id: workspace, name: "Test workspace", po_authority: "assent", next_po: 1 };
-  const current = { requester_id: requester.uid, revision: 2, status: "approved", po_number: null };
+  const approved = {
+    requester_id: requester.uid, reviewer_id: finance.uid, revision: 2, status: "approved", po_number: null,
+  };
+  const revised = { ...approved, reviewer_id: reviewer.uid, revision: 3, status: "pending" };
+  let revisions = [approved];
+  const members = new Map([
+    [finance.uid, { id: finance.uid, email: finance.email, role: "finance", active: true }],
+    [requester.uid, { id: requester.uid, email: requester.email, role: "employee", active: true }],
+    [reviewer.uid, { id: reviewer.uid, email: reviewer.email, role: "manager", active: true }],
+  ]);
+  const reads = { history: 0, quote: 0 };
   const orders = [];
   let lock = Promise.resolve();
 
@@ -45,30 +57,66 @@ function workspaceFixture(t) {
     return next.resolve;
   }
 
-  function membershipRows([id, uid, email]) {
-    const member = [finance, requester].find((candidate) => candidate.uid === uid && candidate.email === email);
-    return { rows: id === workspace && member ? [{ id: uid, role: uid === finance.uid ? "finance" : "employee" }] : [] };
+  function membershipRows(sql, [id, uid, email], activeMembers) {
+    assert.match(sql, /from members where workspace_id=\$1 and user_id=\$2 and email=\$3 and active$/);
+    const member = activeMembers.get(uid);
+    return { rows: id === workspace && member?.active && member.email === email ? [member] : [] };
   }
 
   process.env.DATABASE_URL = "postgresql:///fixture";
-  t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
-    assert.match(sql, /from members/);
-    return membershipRows(parameters);
-  });
+  t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => membershipRows(sql, parameters, members));
   t.mock.method(pg.Pool.prototype, "connect", async () => {
     let unlock;
+    let readOnly = false;
+    let snapshot;
     return {
       release() {
         unlock?.();
       },
       async query(sql, parameters) {
-        if (sql.startsWith("select id,email,name,role,active from members")) return membershipRows(parameters);
-        if (sql.endsWith(" for update")) {
-          unlock = await acquire();
-          return { rows: [{ ...space }] };
+        if (sql === "begin" || sql === "commit" || sql === "rollback") return {};
+        if (sql === "set transaction isolation level repeatable read read only") {
+          assert.equal(snapshot, undefined, "isolation must be set before the first read");
+          readOnly = true;
+          return {};
         }
-        if (sql.includes("from requests r")) return { rows: [{ ...current }] };
-        if (sql.startsWith("select quote_key")) return { rows: [quote] };
+        if (sql.endsWith(" for update")) {
+          const waiting = acquire();
+          onLockWait?.();
+          unlock = await waiting;
+          return { rows: parameters[0] === workspace ? [{ ...space }] : [] };
+        }
+        if (!unlock) {
+          assert.ok(readOnly, "set repeatable-read isolation before the first read");
+          snapshot ??= { members: new Map(members), revisions: revisions.map((row) => ({ ...row })) };
+        }
+        const purchaseRevisions = snapshot?.revisions ?? revisions;
+        const [current] = purchaseRevisions;
+        if (sql.startsWith("select id,email,name,role,active from members")) {
+          const result = membershipRows(sql, parameters, snapshot?.members ?? members);
+          if (snapshot) afterReadMembership?.();
+          return result;
+        }
+        if (sql.includes("from requests r")) {
+          if (sql.endsWith("order by v.revision desc")) {
+            reads.history++;
+            assert.match(sql, /where r\.workspace_id=\$1 and r\.id=\$2 order by v\.revision desc$/);
+            const [id, purchase] = parameters;
+            return { rows: id === workspace && purchase === request ? purchaseRevisions.map((row) => ({ ...row })) : [] };
+          }
+          assert.match(sql, /where r\.workspace_id=\$1 and v\.revision=r\.current_revision and .* and r\.id=\$4$/);
+          assert.ok(sql.includes("($2='admin' or r.requester_id=$3 or v.reviewer_id=$3 or ($2='finance' and d.outcome='approved'))"));
+          const [id, role, member, purchase] = parameters;
+          const visible = role === "admin" || member === current.requester_id || member === current.reviewer_id ||
+            (role === "finance" && current.status === "approved");
+          return { rows: id === workspace && purchase === request && visible ? [{ ...current }] : [] };
+        }
+        if (sql.startsWith("select quote_key")) {
+          reads.quote++;
+          const [purchase, revision] = parameters;
+          if (purchase !== request || !purchaseRevisions.some((row) => row.revision === revision)) return { rows: [] };
+          return { rows: [revision === 2 ? quote : revisedQuote] };
+        }
         if (sql.startsWith("insert into purchase_orders")) {
           const [, revision, , number] = parameters;
           orders.push({ revision, number });
@@ -79,12 +127,19 @@ function workspaceFixture(t) {
           space.next_po++;
           return {};
         }
-        assert.match(sql, /^(begin|commit|rollback|set transaction isolation level repeatable read read only)$/);
-        return {};
+        assert.fail("Unexpected fixture query: " + sql);
       },
     };
   });
-  return { acquire, orders, space };
+  return {
+    acquire, orders, reads, space,
+    publishRevision() {
+      revisions = [revised, approved];
+    },
+    revoke(actor) {
+      members.set(actor.uid, { ...members.get(actor.uid), active: false });
+    },
+  };
 }
 
 test("membership denial and authorized reads complete while a workspace lock is held", async (t) => {
@@ -104,6 +159,45 @@ test("membership denial and authorized reads complete while a workspace lock is 
     unlock();
     await Promise.allSettled(checks);
   }
+});
+
+test("purchase details keep authorization and history on one snapshot during a revision", async (t) => {
+  const fixture = workspaceFixture(t, { afterReadMembership: () => fixture.publishRevision() });
+  const { current, history } = await purchaseDetails(workspace, request, finance);
+  assert.equal(current.revision, 2);
+  assert.equal(current.status, "approved");
+  assert.deepEqual(history, [current]);
+  await assert.rejects(purchaseDetails(workspace, request, finance), { status: 404 });
+});
+
+test("quote lookup keeps authorization and revision visibility on one snapshot", async (t) => {
+  const fixture = workspaceFixture(t, { afterReadMembership: () => fixture.publishRevision() });
+  await assert.rejects(quoteFor(workspace, request, 3, finance), { status: 404 });
+  assert.equal(fixture.reads.quote, 1, "the snapshot must authorize finance before looking up the quote");
+  assert.deepEqual(await quoteFor(workspace, request, 3, requester), revisedQuote);
+});
+
+test("active membership alone does not expose purchase history or quotes", async (t) => {
+  const { reads } = workspaceFixture(t);
+  await assert.rejects(purchaseDetails(workspace, request, reviewer), { status: 404 });
+  await assert.rejects(quoteFor(workspace, request, 2, reviewer), { status: 404 });
+  assert.deepEqual(reads, { history: 0, quote: 0 });
+});
+
+test("issuance rechecks membership after waiting for the workspace lock", async (t) => {
+  const waiting = Promise.withResolvers();
+  const { acquire, orders, revoke, space } = workspaceFixture(t, { onLockWait: () => waiting.resolve(true) });
+  const unlock = await acquire();
+  const issuing = issueOrder(workspace, request, finance, 2);
+  try {
+    assert.equal(await Promise.race([waiting.promise, issuing]), true);
+    revoke(finance);
+  } finally {
+    unlock();
+  }
+  await assert.rejects(issuing, { status: 404 });
+  assert.deepEqual(orders, []);
+  assert.equal(space.next_po, 1);
 });
 
 test("concurrent issuance and revision preserve the approved revision and one order number", async (t) => {
