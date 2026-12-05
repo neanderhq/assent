@@ -5,6 +5,7 @@ import { once } from "node:events";
 import { mkdir, writeFile, mkdtemp, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { setTimeout as delay } from "node:timers/promises";
 import { chromium, expect } from "@playwright/test";
 import pg from "pg";
 import { freePort,waitReady } from "./test-server.mjs";
@@ -96,14 +97,30 @@ async function verifyCredentialRecovery() {
   } finally {
     identity.setMetadataDenied(false);
   }
-  const resend=await accountRequest("resend");
+  const acknowledgement=ses.holdAcknowledgement(email);
+  const response=accountRequest("resend");
+  try {
+    const reached=await Promise.race([
+      acknowledgement.received.then(()=>"SES request"),
+      response.then(()=>"app response"),
+      delay(8_000,"timeout",{ref:false}),
+    ]);
+    assert.equal(reached,"SES request","The resend returned before the native SES submission started.");
+    assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"sending"}]);
+    const outcome=await Promise.race([
+      response.then(()=>"app response"),
+      delay(100,"still waiting"),
+    ]);
+    assert.equal(outcome,"still waiting","The resend returned before SES acknowledgement.");
+  } finally {
+    acknowledgement.release();
+    await response;
+  }
+  const resend=await response;
   assert.equal(resend.status,200);
   assert.deepEqual(await resend.json(),{verified:false,queued:true});
   await ses.mail(email,/Verify your Assent email address/);
-  await until(async()=>{
-    const {rows}=await outbox();
-    return rows.length===1 && rows[0].kind==="verify" && rows[0].status==="accepted";
-  },"The recovered verification did not reach one provider-accepted outbox row.");
+  assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"accepted"}]);
   assert.equal(identity.accountLinkRequests,1);
   assert.equal(ses.received.length,1);
 }
