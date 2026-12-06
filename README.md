@@ -51,7 +51,7 @@ To run the pinned checker using an existing authenticated checkout of `neanderhq
   set -eu
   contract_dir=$(mktemp -d)
   trap 'rm -r -- "$contract_dir"' EXIT
-  git -C "$NEANDER_BACKEND_CHECKOUT" archive ecbc9a66e92f53e465482161ff3635ad2ced45b2 shared |
+  git -C "$NEANDER_BACKEND_CHECKOUT" archive b3200e98227482a8b13ffa40cae604e0b94a1294 shared |
     tar -xf - -C "$contract_dir"
   uv run --isolated --no-project --with "$contract_dir/shared[templates]" \
     neander-template check "$PWD" --json
