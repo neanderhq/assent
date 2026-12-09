@@ -8,6 +8,7 @@ export async function authFixture(port,tenant) {
   const generatedActions=new Set();
   let deniedMetadata=false;
   let accountLinkRequests=0;
+  let heldUserLookup;
   const endpoint="/cloud/auth/account-link";
   const json=(response,status,value)=>response.writeHead(status,{"Content-Type":"application/json"}).end(JSON.stringify(value));
   const expires=Math.floor(Date.now()/1000)+3600;
@@ -34,6 +35,12 @@ export async function authFixture(port,tenant) {
     }
     if (url.pathname.endsWith(":sendOobCode")) {
       return json(response,403,{error:{message:"PERMISSION_DENIED"}});
+    }
+    if (heldUserLookup && url.pathname.endsWith("/accounts:lookup")) {
+      const lookup=heldUserLookup;
+      heldUserLookup=undefined;
+      lookup.received();
+      await lookup.released;
     }
     if (url.pathname!==endpoint) return forward();
     accountLinkRequests++;
@@ -70,6 +77,12 @@ export async function authFixture(port,tenant) {
   return {
     port:proxy.address().port,generatedActions,
     setMetadataDenied(value) { deniedMetadata=value; },
+    holdNextUserLookup() {
+      const received=Promise.withResolvers();
+      const released=Promise.withResolvers();
+      heldUserLookup={received:received.resolve,released:released.promise};
+      return {received:received.promise,release:released.resolve};
+    },
     get accountLinkRequests() { return accountLinkRequests; },
     close:()=>proxy.close(),
   };

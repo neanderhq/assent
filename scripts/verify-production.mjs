@@ -119,10 +119,35 @@ async function verifyCredentialRecovery() {
   const resend=await response;
   assert.equal(resend.status,200);
   assert.deepEqual(await resend.json(),{verified:false,queued:true});
-  await ses.mail(email,/Verify your Assent email address/);
+  const verificationMail=await ses.mail(email,/Verify your Assent email address/);
   assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"accepted"}]);
   assert.equal(identity.accountLinkRequests,1);
   assert.equal(ses.received.length,1);
+
+  const href=verificationMail.Content.Simple.Body.Text.Data.split("\n").find(line=>line.startsWith(origin+"/auth/action"));
+  assert.ok(href,"Expected an enrollment link in the disposable inbox");
+  const code=new URL(href).searchParams.get("code");
+  assert.ok(code);
+  const verify=()=>fetch(origin+"/api/app/auth/action",{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({mode:"verifyEmail",code,password:"Fictional credential recovery ABC1!"}),
+    signal:AbortSignal.timeout(8_000),
+  });
+  const lookup=identity.holdNextUserLookup();
+  const completion=verify();
+  try {
+    assert.equal(await Promise.race([
+      lookup.received.then(()=>"lookup"),
+      completion.then(()=>"response"),
+      delay(5_000,"timeout",{ref:false}),
+    ]),"lookup");
+    assert.equal((await verify()).status,429);
+    await assertReadiness(200);
+  } finally {
+    lookup.release();
+    const completed=await completion;
+    assert.equal(completed.status,200);
+  }
 }
 
 try {

@@ -48,9 +48,12 @@ export const database = () => ({
     if (sql.startsWith("insert into auth_limits")) return {rows:[{attempts:1}]};
     assert.match(sql,/^insert into sessions /);
   },
+});
+
+export const enrollmentDatabase = () => ({
   connect: async () => ({
     query: async (sql, params) => {
-      if (sql.startsWith("select pg_advisory_lock")) return;
+      if (sql.startsWith("select pg_try_advisory_lock")) return {rows:[{acquired:true}]};
       assert.equal(sql,"delete from sessions where user_id=$1");
       assert.deepEqual(params,[user.uid]);
       legacySession = false;

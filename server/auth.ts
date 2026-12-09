@@ -3,7 +3,7 @@ import { getAuth } from "firebase-admin/auth";
 import { createHash, randomBytes } from "node:crypto";
 import { accountActionCode } from "./account-links";
 import { appOrigin, publicAuthConfig } from "./config";
-import { database, transaction } from "./db";
+import { database, enrollmentDatabase, transaction } from "./db";
 import { AppError } from "./errors";
 import { queueMail } from "./mail";
 import { renderMail } from "./mail-template";
@@ -147,10 +147,15 @@ export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code
   const {email,requestType} = await provider("resetPassword",{oobCode:code});
   if (!email || requestType !== "VERIFY_EMAIL") throw invalidLink();
 
-  const db = await database().connect();
+  const db = await enrollmentDatabase().connect().catch(() => {
+    throw new AppError(503,"Verification is busy. Try again shortly.");
+  });
   try {
-    // Serialize completion for this mailbox while committing session removal before activation.
-    await db.query("select pg_advisory_lock(hashtextextended($1,0))",["enrollment:" + email.toLowerCase()]);
+    // Keep provider calls outside the shared application pool and refuse duplicate work.
+    const {rows:[lock]} = await db.query<{acquired:boolean}>(
+      "select pg_try_advisory_lock(hashtextextended($1,0)) as acquired",["enrollment:" + email.toLowerCase()],
+    );
+    if (!lock.acquired) throw new AppError(429,"Verification is already in progress. Try again shortly.");
     const client = tenant();
     const user = await client.getUserByEmail(email);
     if (user.emailVerified || user.disabled) throw invalidLink();

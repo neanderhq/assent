@@ -81,11 +81,11 @@ async function enroll(box) {
   const credentials = { email: box.address, password: 'Assent-cert-' + randomUUID() };
   const verificationPath = '/auth/action';
   const isVerification = url => url.searchParams.get('mode') === 'verifyEmail' && url.searchParams.has('code');
-  await post('/auth/signup', credentials);
+  await post('/auth/signup', { email: credentials.email });
   const message = await waitForMail(box, /^Verify your Assent email address$/, text =>
     findLink(text, verificationPath, isVerification));
   const link = findLink(message.text, verificationPath, isVerification);
-  await post('/auth/action', { mode: 'verifyEmail', code: link.searchParams.get('code') });
+  await post('/auth/action', { mode: 'verifyEmail', code: link.searchParams.get('code'), password: credentials.password });
   const session = await post('/auth/signin', credentials);
   assert.equal((await session.json()).verified, true, 'Redeemed verification enables sign-in');
   const cookies = session.headers.getSetCookie().map(value => value.split(';', 1)[0]);
