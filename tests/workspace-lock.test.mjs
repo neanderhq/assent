@@ -9,6 +9,11 @@ import pg from "pg";
 const server = new URL("../server/", import.meta.url).href;
 const tsImports = registerHooks({
   resolve(specifier, context, nextResolve) {
+    if (context.parentURL === server + "purchases.ts" && specifier === "./config") {
+      return nextResolve("data:text/javascript," + encodeURIComponent(
+        'export const appOrigin = () => "https://app.example.test"',
+      ), context);
+    }
     if (context.parentURL?.startsWith(server) && /^\.\/[\w-]+$/.test(specifier)) {
       return nextResolve(specifier + ".ts", context);
     }
@@ -23,7 +28,7 @@ const tsImports = registerHooks({
   },
 });
 const { issueOrder, purchaseDetails, quoteFor, revisePurchase } = await import("../server/purchases.ts");
-const { dispatchMail } = await import("../server/mail.ts");
+const { dispatchMail, queueMail } = await import("../server/mail.ts");
 const { revokeInvite } = await import("../server/workspaces.ts");
 tsImports.deregister();
 
@@ -35,9 +40,33 @@ const requester = actor("requester");
 const reviewer = actor("reviewer");
 const quote = { key: "quote", name: "Quote.pdf", type: "application/pdf" };
 const revisedQuote = { ...quote, key: "revised-quote", name: "Revised quote.pdf" };
+const outboxSecret = "x".repeat(32);
 
-function workspaceFixture(t, { afterReadMembership, onLockWait } = {}) {
-  const space = { id: workspace, name: "Test workspace", po_authority: "assent", next_po: 1 };
+function mockEnvironment(t, values) {
+  for (const [name, value] of Object.entries(values)) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+}
+
+function mockMailEnvironment(t) {
+  mockEnvironment(t, {
+    DATABASE_URL: "postgresql:///fixture",
+    NEANDER_EMAIL_FROM: "sender@example.test",
+    AWS_SES_CONFIGURATION_SET: "fixture",
+    AWS_REGION: "us-east-1",
+  });
+}
+
+function workspaceFixture(t, { afterReadMembership, onLockWait, reviewJobs = [] } = {}) {
+  const space = {
+    id: workspace, name: "Test workspace", po_authority: "assent", next_po: 1,
+    finance_categories: [], finance_thresholds: {}, department_reviewers: { operations: reviewer.uid },
+  };
   const approved = {
     requester_id: requester.uid, reviewer_id: finance.uid, revision: 2, status: "approved", po_number: null,
   };
@@ -84,6 +113,10 @@ function workspaceFixture(t, { afterReadMembership, onLockWait } = {}) {
         }
         assert.ok(transaction, "client queries require an active transaction");
         if (sql === "commit" || sql === "rollback") {
+          if (sql === "commit") {
+            if (transaction.revision) revisions = [transaction.revision, ...revisions];
+            if (transaction.reviewJobs) reviewJobs.splice(0, reviewJobs.length, ...transaction.reviewJobs);
+          }
           transaction = undefined;
           unlock?.();
           unlock = undefined;
@@ -138,6 +171,39 @@ function workspaceFixture(t, { afterReadMembership, onLockWait } = {}) {
           const [purchase, revision] = parameters;
           if (purchase !== request || !purchaseRevisions.some((row) => row.revision === revision)) return { rows: [] };
           return { rows: [revision === 2 ? quote : revisedQuote] };
+        }
+        if (sql.startsWith("select id,email,name,role from members")) {
+          const [id, workspaceId, role] = parameters;
+          const assigned = members.get(id);
+          return { rows: workspaceId === workspace && assigned?.active && assigned.role === role ? [assigned] : [] };
+        }
+        if (sql.startsWith("insert into request_revisions")) {
+          assert.equal(parameters[0], request);
+          transaction.insertedRevision = { ...revised, revision: parameters[1], reviewer_id: parameters[12] };
+          return {};
+        }
+        if (sql.startsWith("update requests set current_revision")) {
+          assert.deepEqual(parameters, [request, transaction.insertedRevision.revision]);
+          transaction.revision = transaction.insertedRevision;
+          return {};
+        }
+        if (sql.startsWith("insert into outbox")) {
+          const [, workspaceId, kind, key, recipient, payload, , relatedId, revision] = parameters;
+          transaction.reviewJobs ??= reviewJobs.map((job) => ({ ...job }));
+          transaction.reviewJobs.push({ workspaceId, kind, key, recipient, payload, relatedId, revision, status: "queued" });
+          return {};
+        }
+        if (sql.startsWith("update outbox set status='obsolete'")) {
+          assert.match(sql, /set status='obsolete', payload=null where workspace_id=\$1 and kind=\$2 and related_id=\$3 and status in \('queued','retry'\) and \(\$4::integer is null or related_revision<=\$4\)/);
+          const [workspaceId, kind, relatedId, revision] = parameters;
+          transaction.reviewJobs ??= reviewJobs.map((job) => ({ ...job }));
+          for (const job of transaction.reviewJobs) {
+            if (job.workspaceId === workspaceId && job.kind === kind && job.relatedId === relatedId &&
+                ["queued", "retry"].includes(job.status) && (revision === null || job.revision <= revision)) {
+              Object.assign(job, { status: "obsolete", payload: null });
+            }
+          }
+          return {};
         }
         if (sql.startsWith("insert into purchase_orders")) {
           const [, revision, , number] = parameters;
@@ -238,6 +304,33 @@ test("concurrent issuance and revision preserve the approved revision and one or
   assert.equal(space.next_po, 2);
 });
 
+test("a successful revision clears older review payloads and keeps the new notification queued", async (t) => {
+  mockEnvironment(t, { ASSENT_OUTBOX_SECRET: outboxSecret });
+  const related = { workspaceId: workspace, kind: "review", relatedId: request };
+  const reviewJobs = [
+    { ...related, revision: 1, status: "queued", payload: {} },
+    { ...related, revision: 2, status: "retry", payload: {} },
+  ];
+  workspaceFixture(t, { reviewJobs });
+
+  assert.deepEqual(await revisePurchase(workspace, request, requester, 2, {
+    title: "Revised purchase", vendor: "Vendor", amount: "10.00", currency: "USD",
+    department: "Operations", category: "Supplies", reason: "Updated quote",
+  }), { id: request, revision: 3 });
+
+  assert.equal((await purchaseDetails(workspace, request, requester)).current.revision, 3);
+  assert.equal(reviewJobs.length, 3);
+  assert.deepEqual(reviewJobs.slice(0, 2), [
+    { ...related, revision: 1, status: "obsolete", payload: null },
+    { ...related, revision: 2, status: "obsolete", payload: null },
+  ]);
+  const { payload, ...notification } = reviewJobs[2];
+  assert.deepEqual(notification, {
+    ...related, revision: 3, status: "queued", key: `review:${request}:3`, recipient: reviewer.email,
+  });
+  assert.ok(payload?.body, "the new review notification retains its encrypted payload");
+});
+
 test("a revocation after mail cleanup makes the pending job obsolete before claim", async (t) => {
   const admin = actor("admin");
   const invite = "invitation";
@@ -247,19 +340,7 @@ test("a revocation after mail cleanup makes the pending job obsolete before clai
   let cleanedUp = false;
   let claimChecked = false;
 
-  for (const [name, value] of Object.entries({
-    DATABASE_URL: "postgresql:///fixture",
-    NEANDER_EMAIL_FROM: "sender@example.test",
-    AWS_SES_CONFIGURATION_SET: "fixture",
-    AWS_REGION: "us-east-1",
-  })) {
-    const previous = process.env[name];
-    process.env[name] = value;
-    t.after(() => {
-      if (previous === undefined) delete process.env[name];
-      else process.env[name] = previous;
-    });
-  }
+  mockMailEnvironment(t);
   const send = t.mock.method(SESv2Client.prototype, "send", async () => assert.fail("Unexpected mail submission"));
   t.mock.method(pg.Pool.prototype, "connect", async () => ({
     release() {},
@@ -300,4 +381,65 @@ test("a revocation after mail cleanup makes the pending job obsolete before clai
   await dispatchMail(workspace);
   assert.equal(claimChecked, true);
   assert.equal(send.mock.callCount(), 0);
+});
+
+test("concurrent drains skip invitations accepted after cleanup and send the eligible job once", async (t) => {
+  mockMailEnvironment(t);
+  mockEnvironment(t, { ASSENT_OUTBOX_SECRET: outboxSecret });
+  const jobs = [];
+  for (const [invite, status] of [["queued-invite", "queued"], ["retry-invite", "retry"], ["open-invite", "queued"]]) {
+    await queueMail({
+      async query(_sql, [id, , kind, , recipient, payload, , relatedId]) {
+        jobs.push({ id, kind, recipient, payload, relatedId, status, attempts: 0 });
+      },
+    }, {
+      kind: "invite", key: `invite:${invite}`, recipient: `${invite}@example.test`, workspace,
+      relatedId: invite, expires: new Date(Date.now() + 60_000),
+      content: { subject: "Invitation", html: "<p>Invitation</p>", text: "Invitation" },
+    });
+  }
+  const [queued, retry, open] = jobs;
+  const acceptedInvites = new Set();
+  const cleanup = Promise.withResolvers();
+  let cleanups = 0;
+  let claims = 0;
+  const send = t.mock.method(SESv2Client.prototype, "send", async () => ({ MessageId: "fixture-message" }));
+  t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
+    if (sql.startsWith("update outbox set status='unknown'")) return {};
+    if (sql.startsWith("update outbox job set status='obsolete'")) {
+      assert.equal(acceptedInvites.size, 0);
+      if (++cleanups === 2) {
+        acceptedInvites.add(queued.relatedId);
+        acceptedInvites.add(retry.relatedId);
+        cleanup.resolve();
+      }
+      await cleanup.promise;
+      return {};
+    }
+    if (sql.startsWith("update outbox set status='sending'")) {
+      assert.equal(acceptedInvites.size, 2);
+      claims++;
+      // Model the invitation predicate in the claim itself. Without it the stale rows sort first.
+      const checksInvite = /job\.kind<>'invite' or exists\s*\(\s*select 1 from invites i where i\.id=job\.related_id and i\.accepted_at is null and i\.revoked_at is null/.test(sql);
+      const job = jobs.find((candidate) => ["queued", "retry"].includes(candidate.status) &&
+        (!checksInvite || !acceptedInvites.has(candidate.relatedId)));
+      if (!job) return { rows: [] };
+      job.status = "sending";
+      job.attempts++;
+      return { rows: [{ ...job }] };
+    }
+    assert.match(sql, /update outbox set status=\$2, message_id=\$3, payload=null/);
+    const [id, status] = parameters;
+    const job = jobs.find((candidate) => candidate.id === id);
+    assert.equal(job.status, "sending");
+    Object.assign(job, { status, payload: null });
+    return {};
+  });
+
+  await Promise.all([dispatchMail(workspace, undefined, 1), dispatchMail(workspace, undefined, 1)]);
+
+  assert.equal(claims, 2);
+  assert.deepEqual(jobs.map(({ status, attempts }) => [status, attempts]), [["queued", 0], ["retry", 0], ["accepted", 1]]);
+  assert.equal(send.mock.callCount(), 1);
+  assert.deepEqual(send.mock.calls[0].arguments[0].input.Destination.ToAddresses, [open.recipient]);
 });
