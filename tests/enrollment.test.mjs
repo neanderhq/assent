@@ -63,7 +63,7 @@ test("mailbox confirmation replaces a pending password before enabling sign-in",
   const authUrl = new URL("../server/auth.ts",import.meta.url).href;
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL !== authUrl) return nextResolve(specifier,context);
+      if (context.parentURL !== authUrl || specifier.startsWith("node:")) return nextResolve(specifier,context);
       if (specifier === "./mail-template") return nextResolve("./mail-template.ts",context);
       return {url:import.meta.url,shortCircuit:true};
     },

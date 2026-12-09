@@ -20,18 +20,20 @@ export async function saveQuote(workspace: string, file: File): Promise<Quote> {
     "image/jpeg": (value) => value.subarray(0, 3).equals(Buffer.from([255,216,255])),
     "image/png": (value) => value.subarray(0, 8).equals(Buffer.from([137,80,78,71,13,10,26,10])),
   };
-  if (!checks[file.type]?.(data)) throw new AppError(422, "Choose a valid PDF, PNG, or JPEG quote.");
+  const type = file.type;
+  const check = Object.hasOwn(checks, type) ? checks[type] : undefined;
+  if (!check?.(data)) throw new AppError(422, "Choose a valid PDF, PNG, or JPEG quote.");
   const key = "quotes/" + workspace + "/" + randomUUID();
   const name = file.name.replace(/[/\\\x00-\x1f\x7f]/g, "_").slice(0, 160) || "Quote";
   try {
     await bucket().file(key).save(data, {
-      resumable: false, contentType: file.type, preconditionOpts: {ifGenerationMatch: 0},
+      resumable: false, contentType: type, preconditionOpts: {ifGenerationMatch: 0},
       metadata: { cacheControl: "private, no-store" },
     });
   } catch {
     throw new AppError(503, "The quote could not be saved. Your request has not been submitted.");
   }
-  return {key, name, type: file.type};
+  return {key, name, type};
 }
 
 export async function downloadQuote(key: string) {

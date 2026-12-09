@@ -15,7 +15,7 @@ Assent gives small teams one place to request and approve spending before they b
 
 Use normal Neander preview and Publish. [The Compose recipe](.neander/compose.yaml) declares the managed Neon database, Identity Platform tenant, private storage and outbound email. It also binds the current environment URL and an app-owned outbox encryption secret. The existing [container entrypoint](.neander/entrypoint.sh) loads the environment bundle. Assent uses the public URL binding for links in invitations, verification and reset messages, and approval notifications.
 
-Verification and reset mail require the managed account-link URL. Assent authenticates to it using the preview service account or the published Cloud Run identity. Google issues and redeems the code. Assent renders both versions of the email and sends through its existing outbox.
+Verification and reset mail require the managed account-link URL. Assent authenticates to it using the preview service account or the published Cloud Run identity. Google issues and redeems the code. Assent renders both versions, saves each message in its outbox, and attempts the initial SES submission while the triggering HTTP request is active. This also works on Cloud Run with request-based CPU.
 
 The capability probe at `/api/ready` returns 503 until PostgreSQL can answer a query against the required Drizzle migration and application tables. The separate `/api/health` endpoint reports process liveness. The root probe checks the app entry at `/`.
 
@@ -24,6 +24,8 @@ The [Drizzle migration](drizzle/0000_assent.sql) defines workspaces, memberships
 ## Development and verification
 
 Use Node **24.22.3** and pnpm **11.18.0** from [the runtime pin](mise.toml).
+
+The production image copies that same Node binary into the maintained, digest-pinned Alpine runtime. It retains UID/GID 1000 and uses `/bin/sh` for the environment-bundle entrypoint and AWS credential process. Build tools and npm stay in the build stage.
 
 ```sh
 pnpm install --frozen-lockfile
@@ -51,7 +53,7 @@ To run the pinned checker using an existing authenticated checkout of `neanderhq
   set -eu
   contract_dir=$(mktemp -d)
   trap 'rm -r -- "$contract_dir"' EXIT
-  git -C "$NEANDER_BACKEND_CHECKOUT" archive ecbc9a66e92f53e465482161ff3635ad2ced45b2 shared |
+  git -C "$NEANDER_BACKEND_CHECKOUT" archive b3200e98227482a8b13ffa40cae604e0b94a1294 shared |
     tar -xf - -C "$contract_dir"
   uv run --isolated --no-project --with "$contract_dir/shared[templates]" \
     neander-template check "$PWD" --json

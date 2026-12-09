@@ -57,7 +57,7 @@ export function useSubmit() {
 }
 
 export function Message({error,notice}:{error?:string;notice?:string}) {
-  if (error) return <Alert variant="destructive" role="alert"><AlertTitle>Action needed</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>;
+  if (error) return <Alert variant="destructive" role="alert" className="*:data-[slot=alert-description]:text-foreground"><AlertTitle>Action needed</AlertTitle><AlertDescription>{error}</AlertDescription></Alert>;
   if (notice) return <Alert role="status"><AlertDescription>{notice}</AlertDescription></Alert>;
   return null;
 }

@@ -12,4 +12,9 @@ The data workspace pattern fits collections of purchase records, requester and r
 
 [Framework source](../src/neander-design-pack/attio/2.0.0/AttioFramework.tsx)  
 [Foundation primitives](../components/ui/)
-\nAssent’s workspace boundary supplies focus entry, focus containment, Escape dismissal and focus return for the pinned pack’s responsive rail and record drawer. App-owned mobile styles expand the affected touch targets while preserving the pack’s collection layout.\n
+
+Assent’s workspace boundary supplies focus entry, focus containment, Escape dismissal and focus return for the pinned pack’s responsive rail and record drawer. App-owned mobile styles expand the affected touch targets while preserving the pack’s collection layout.
+
+## Theme
+
+Assent keeps its recorded Attio framework. The app-owned shared tokens in `app/globals.css` use the stock shadcn/ui neutral theme (new-york-v4, upstream `4aaea19d`), the system font stack at 16px and a 0.625rem radius. There is no brand color: the foundation's `brand-accent` and `primary-hover` tokens point at stock values, and `success` and `warning` point at the neutral secondary surface. Request status is text in a stock Badge, with `destructive` kept for rejected requests. The pinned pack's files stay unchanged. App-owned rules in `app/globals.css` raise its smallest labels to 12px and extend phone touch targets.

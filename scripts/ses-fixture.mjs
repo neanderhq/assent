@@ -5,6 +5,7 @@ import { once } from "node:events";
 export async function sesFixture(port=0) {
   const received = [];
   const modes = new Map();
+  const acknowledgements = new Map();
   const server = createServer(async (request,response) => {
     if (request.method !== "POST" || request.url !== "/v2/email/outbound-emails") {
       response.writeHead(404).end();
@@ -16,6 +17,12 @@ export async function sesFixture(port=0) {
     const recipient = data.Destination.ToAddresses[0];
     const mode = modes.get(recipient);
     received.push({mode:mode ?? "success",data});
+    const acknowledgement = acknowledgements.get(recipient);
+    if (acknowledgement) {
+      acknowledgements.delete(recipient);
+      acknowledgement.received();
+      await acknowledgement.release;
+    }
     if (mode==="drop") { request.socket.destroy(); return; }
     response.setHeader("Content-Type","application/json");
     if (mode==="throttle") {
@@ -42,5 +49,12 @@ export async function sesFixture(port=0) {
     }
     assert.fail("No matching SES request for "+recipient+" "+subject);
   }
-  return {endpoint,received,messages,mail,setMode:(email,mode)=>modes.set(email,mode),close:()=>server.close()};
+  function holdAcknowledgement(recipient) {
+    assert.ok(!acknowledgements.has(recipient));
+    const send = Promise.withResolvers();
+    const reply = Promise.withResolvers();
+    acknowledgements.set(recipient, {received:send.resolve,release:reply.promise});
+    return {received:send.promise,release:reply.resolve};
+  }
+  return {endpoint,received,messages,mail,holdAcknowledgement,setMode:(email,mode)=>modes.set(email,mode),close:()=>server.close()};
 }

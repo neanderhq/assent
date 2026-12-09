@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { z } from "zod";
 import { appOrigin } from "./config";
-import { database } from "./db";
+import { database, transaction } from "./db";
 import { AppError, conflict, missing } from "./errors";
 import { queueMail } from "./mail";
 import { renderMail } from "./mail-template";
@@ -41,9 +41,19 @@ async function currentPurchase(workspace: string, id: string, member: Member, db
   return request;
 }
 
-export async function purchaseDetails(workspace: string, id: string, actor: Actor) {
-  return inWorkspace(workspace,actor,async (db,_,member) => {
+function readPurchase<T>(
+  workspace: string, id: string, actor: Actor, read: (db: PoolClient, current: Purchase) => Promise<T>,
+) {
+  return transaction(async (db) => {
+    await db.query("set transaction isolation level repeatable read read only");
+    const member = await membership(workspace,actor,db);
     const current = await currentPurchase(workspace,id,member,db);
+    return read(db,current);
+  });
+}
+
+export async function purchaseDetails(workspace: string, id: string, actor: Actor) {
+  return readPurchase(workspace,id,actor,async (db,current) => {
     const { rows: history } = await db.query<Purchase>(
       "select " + fields + joins + "where r.workspace_id=$1 and r.id=$2 order by v.revision desc",
       [workspace,id],
@@ -136,8 +146,7 @@ export async function decidePurchase(workspace: string, id: string, actor: Actor
 }
 
 export async function quoteFor(workspace: string, id: string, revision: number, actor: Actor) {
-  return inWorkspace(workspace,actor,async (db,_,member) => {
-    await currentPurchase(workspace,id,member,db);
+  return readPurchase(workspace,id,actor,async (db) => {
     const { rows: [quote] } = await db.query<Quote>("select quote_key as key,quote_name as name,quote_type as type from request_revisions where request_id=$1 and revision=$2 and quote_key is not null", [id,revision]);
     if (!quote) throw missing();
     return quote;
