@@ -1,4 +1,4 @@
-import { after, NextRequest, NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import { ZodError, z } from "zod";
 import { applyEmailAction, authenticate, endSession, resetEmail, sessionActor, sessionName, sessionSeconds } from "@/server/auth";
 import { appOrigin } from "@/server/config";
@@ -31,8 +31,8 @@ async function actorFor(req: NextRequest) {
   return actor;
 }
 
-function drain(workspace: string | null) {
-  after(() => dispatchMail(workspace).catch(reportMailFailure));
+async function processMail(workspace: string | null, dedupeKey?: string, limit?: number) {
+  await dispatchMail(workspace, dedupeKey, limit).catch(reportMailFailure);
 }
 
 function attachment(body: Uint8Array<ArrayBuffer> | string, type: string, filename: string) {
@@ -56,7 +56,7 @@ export async function GET(req: NextRequest, context: Context) {
     if (!page) {
       const member = await membership(id,actor);
       const [workspace, requests] = await Promise.all([readWorkspace(id),purchases(id,actor)]);
-      drain(id);
+      await processMail(id, undefined, 1);
       return result({name:workspace.name,poAuthority:workspace.po_authority,member,requests});
     }
     if (page === "settings" && !item) return result(await settings(id,actor));
@@ -124,7 +124,7 @@ export async function POST(req: NextRequest, context: Context) {
         const input = z.object({email:emailAddress,password:space === "signup" ? password : z.string().min(1).max(128),returnTo:z.string().optional()}).parse(await jsonBody(req));
         const auth = await authenticate(space,input.email,input.password,req.headers,input.returnTo);
         if (!auth.verified) {
-          if (auth.key) drain(null);
+          if (auth.key) await processMail(null, auth.key);
           return result({verified:false,queued:auth.queued});
         }
         const response = result({verified:true});
@@ -134,7 +134,7 @@ export async function POST(req: NextRequest, context: Context) {
       if (space === "forgot") {
         const input = z.object({email:emailAddress,returnTo:z.string().optional()}).parse(await jsonBody(req));
         const key = await resetEmail(input.email,input.returnTo);
-        if (key) drain(null);
+        if (key) await processMail(null, key);
         return result({requested:true});
       }
       if (space === "action") {
@@ -160,14 +160,14 @@ export async function POST(req: NextRequest, context: Context) {
     if (page === "policy" && !item) return result(await updatePolicy(id,actor,policyInput.parse(await jsonBody(req))));
     if (page === "mail" && !item) {
       requireRole(await membership(id,actor),"admin");
-      drain(id);
+      await processMail(id);
       return result({queued:true},202);
     }
     if (page === "invites") {
       if (item && action === "revoke" && !part) return result(await revokeInvite(id,actor,identifier.parse(item)));
       if (!item) {
         const saved = await sendInvite(id,actor,inviteInput.parse(await jsonBody(req)));
-        drain(id);
+        await processMail(id, "invite:" + saved.id);
         return result(saved,201);
       }
     }
@@ -175,14 +175,14 @@ export async function POST(req: NextRequest, context: Context) {
       if (!item) {
         const {input,file,form} = await purchaseForm(req);
         const saved = await submitPurchase(id,actor,identifier.parse(form.get("intent")),input,file);
-        drain(id);
+        await processMail(id, "review:" + saved.id + ":1");
         return result(saved,201);
       }
       const request = identifier.parse(item);
       if (action === "revise" && !part) {
         const {input,file,form} = await purchaseForm(req);
         const saved = await revisePurchase(id,request,actor,revision.parse(form.get("revision")),input,file,form.get("removeQuote")==="yes");
-        drain(id);
+        await processMail(id, "review:" + saved.id + ":" + saved.revision);
         return result(saved);
       }
       if (action === "decision" && !part) return result(await decidePurchase(id,request,actor,decisionInput.parse(await jsonBody(req))));
