@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
+import { SESv2Client } from "@aws-sdk/client-sesv2";
 import pg from "pg";
 
 const server = new URL("../server/", import.meta.url).href;
@@ -22,6 +23,8 @@ const tsImports = registerHooks({
   },
 });
 const { issueOrder, purchaseDetails, quoteFor, revisePurchase } = await import("../server/purchases.ts");
+const { dispatchMail } = await import("../server/mail.ts");
+const { revokeInvite } = await import("../server/workspaces.ts");
 tsImports.deregister();
 
 const workspace = "workspace";
@@ -233,4 +236,68 @@ test("concurrent issuance and revision preserve the approved revision and one or
   assert.deepEqual(issuedAgain, issued);
   assert.deepEqual(orders, [{ revision: 2, number: 1 }]);
   assert.equal(space.next_po, 2);
+});
+
+test("a revocation after mail cleanup makes the pending job obsolete before claim", async (t) => {
+  const admin = actor("admin");
+  const invite = "invitation";
+  const member = { id: admin.uid, role: "admin" };
+  const job = { status: "retry", payload: {} };
+  let pendingJob;
+  let cleanedUp = false;
+  let claimChecked = false;
+
+  for (const [name, value] of Object.entries({
+    DATABASE_URL: "postgresql:///fixture",
+    NEANDER_EMAIL_FROM: "sender@example.test",
+    AWS_SES_CONFIGURATION_SET: "fixture",
+    AWS_REGION: "us-east-1",
+  })) {
+    const previous = process.env[name];
+    process.env[name] = value;
+    t.after(() => {
+      if (previous === undefined) delete process.env[name];
+      else process.env[name] = previous;
+    });
+  }
+  const send = t.mock.method(SESv2Client.prototype, "send", async () => assert.fail("Unexpected mail submission"));
+  t.mock.method(pg.Pool.prototype, "connect", async () => ({
+    release() {},
+    async query(sql, parameters) {
+      if (sql === "begin") return {};
+      if (sql === "commit") {
+        Object.assign(job, pendingJob);
+        return {};
+      }
+      if (sql.startsWith("select * from workspaces")) return { rows: [{ id: workspace }] };
+      if (sql.startsWith("select id,email,name,role,active")) return { rows: [member] };
+      if (sql.startsWith("update invites set revoked_at")) return { rowCount: 1 };
+      assert.match(sql, /update outbox set status='obsolete', payload=null where workspace_id=\$1 and kind=\$2 and related_id=\$3 and status in \('queued','retry'\)/);
+      assert.deepEqual(parameters, [workspace, "invite", invite, null]);
+      pendingJob = { status: "obsolete", payload: null };
+      return {};
+    },
+  }));
+  t.mock.method(pg.Pool.prototype, "query", async (sql) => {
+    if (sql.startsWith("select id,email,name,role,active")) return { rows: [member] };
+    if (sql.startsWith("update outbox set status='unknown'")) return {};
+    if (sql.startsWith("update outbox job set status='obsolete'")) {
+      assert.equal(job.status, "retry");
+      cleanedUp = true;
+      return {};
+    }
+    assert.match(sql, /update outbox set status='sending'/);
+    assert.equal(cleanedUp, true);
+    assert.deepEqual(await revokeInvite(workspace, admin, invite), { revoked: true });
+    assert.match(sql, /from outbox job.*status in \('queued','retry'\)/);
+    assert.match(sql, /from invites i where i.id=job.related_id and i.accepted_at is null and i.revoked_at is null/);
+    assert.match(sql, /for update skip locked/);
+    assert.deepEqual(job, { status: "obsolete", payload: null });
+    claimChecked = true;
+    return { rows: [] };
+  });
+
+  await dispatchMail(workspace);
+  assert.equal(claimChecked, true);
+  assert.equal(send.mock.callCount(), 0);
 });
