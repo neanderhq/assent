@@ -133,7 +133,7 @@ export async function POST(req: NextRequest, context: Context) {
       }
       if (space === "forgot") {
         const input = z.object({email:emailAddress,returnTo:z.string().optional()}).parse(await jsonBody(req));
-        const key = await resetEmail(input.email,input.returnTo);
+        const key = await resetEmail(input.email,req.headers,input.returnTo);
         if (key) await processMail(null, key);
         return result({requested:true});
       }
