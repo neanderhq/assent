@@ -1,0 +1,52 @@
+name: Run the pinned Neander template validator
+
+on:
+  push:
+    branches: [codex/verify-startup-probe]
+
+permissions:
+  contents: read
+
+jobs:
+  template:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: template
+          POSTGRES_PASSWORD: template
+          POSTGRES_DB: template_check
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U template -d template_check"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 159b94d1f1c81266b15a4f2016d522154180cab4
+          persist-credentials: false
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1
+        with:
+          python-version: "3.12"
+      - uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with:
+          node-version: "24.22.3"
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
+        with:
+          run_install: false
+      - uses: neanderhq/neander_backend/shared@b3200e98227482a8b13ffa40cae604e0b94a1294
+      - name: Run install, checks, tests, container build, migration, seed and smoke
+        env:
+          NEANDER_TEMPLATE_TEST_DATABASE_URL: postgresql://template:template@127.0.0.1:5432/template_check
+        shell: bash
+        run: |
+          neander-template verify . --json | tee "$RUNNER_TEMP/verification.json"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: template-verification
+          path: ${{ runner.temp }}/verification.json
+          retention-days: 7
