@@ -27,7 +27,7 @@ async function mail(path, token, { method = 'GET', body, status = 200 } = {}) {
       ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
   });
-  assert.equal(response.status, status, 'Read or manage the staging mailbox');
+  assert.equal(response.status, status, `${method} ${path} at the staging inbox`);
   return status === 204 ? null : response.json();
 }
 
@@ -64,7 +64,7 @@ async function withSecondInbox(test) {
   const domains = await mail('/domains');
   const domain = domains['hydra:member'].find(row => row.isActive && !row.isPrivate)?.domain;
   assert.ok(domain, 'Require a staging mailbox domain');
-  const credentials = { address: 'clone-probe-' + randomUUID() + '@' + domain, password: randomUUID() };
+  const credentials = { address: 'cert-' + randomUUID() + '@' + domain, password: randomUUID() };
   const { id } = await mail('/accounts', null, { method: 'POST', body: credentials, status: 201 });
   assert.ok(id, 'Mailbox creation returns an ID');
   const { token } = await mail('/token', null, { method: 'POST', body: credentials });
