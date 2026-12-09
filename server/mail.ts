@@ -40,7 +40,7 @@ export async function queueMail(db: PoolClient, input: {
 }
 
 type MailJob = {
-  id: string; recipient: string; payload: Encrypted; attempts: number;
+  id: string; kind: MailKind; recipient: string; payload: Encrypted; attempts: number;
 };
 
 function messageText(error: unknown) {
@@ -50,7 +50,17 @@ function messageText(error: unknown) {
   return "Provider response unavailable";
 }
 
-export async function dispatchMail(workspace: string | null, keyPrefix?: string) {
+const diagnosticErrors = new Set([
+  "AccessDenied", "AccessDeniedException", "CredentialsProviderError",
+  "MessageRejected", "ThrottlingException", "TimeoutError", "AbortError",
+]);
+
+function reportOutcome(kind: MailKind, status: string, reason?: string) {
+  console.info("Assent SES outcome:", kind, status, reason ?? "");
+}
+
+export async function dispatchMail(workspace: string | null, dedupeKey?: string, limit = 12) {
+  const deadline = Date.now() + 20_000;
   const db = database();
   const sender = process.env.NEANDER_EMAIL_FROM;
   const configuration = process.env.AWS_SES_CONFIGURATION_SET;
@@ -68,15 +78,15 @@ export async function dispatchMail(workspace: string | null, keyPrefix?: string)
       "or (kind='invite' and not exists (select 1 from invites i where i.id=related_id and i.accepted_at is null and i.revoked_at is null)))",
       [workspace],
     );
-    for (let count = 0; count < 12; count++) {
+    for (let count = 0; count < limit && Date.now() < deadline; count++) {
       const job = await transaction(async (claim) => {
         const { rows: [candidate] } = await claim.query<{id: string}>(
           "select id from outbox where workspace_id is not distinct from $1 and status in ('queued','retry') and next_at<=now() and expires_at>now() and ($2::text is null or dedupe_key=$2) order by next_at for update skip locked limit 1",
-          [workspace,keyPrefix ?? null],
+          [workspace,dedupeKey ?? null],
         );
         if (!candidate || !await takeBudget(claim, "mail-dispatch", 60, 30)) return;
         const { rows: [job] } = await claim.query<MailJob>(
-          "update outbox set status='sending', attempts=attempts+1, touched_at=clock_timestamp() where id=$1 returning id,recipient,payload,attempts",
+          "update outbox set status='sending', attempts=attempts+1, touched_at=clock_timestamp() where id=$1 returning id,kind,recipient,payload,attempts",
           [candidate.id],
         );
         return job;
@@ -87,6 +97,7 @@ export async function dispatchMail(workspace: string | null, keyPrefix?: string)
         content = decrypt(job.id, job.payload);
       } catch {
         await db.query("update outbox set status='failed',payload=null,last_error='Stored message unavailable' where id=$1 and status='sending'", [job.id]);
+        reportOutcome(job.kind, "failed", "stored_message_unavailable");
         continue;
       }
       let messageId: string | undefined;
@@ -96,7 +107,7 @@ export async function dispatchMail(workspace: string | null, keyPrefix?: string)
           Destination: { ToAddresses: [job.recipient] }, EmailTags: [{ Name: "assent_job", Value: job.id }],
           Content: { Simple: { Subject: { Charset: "UTF-8", Data: content.subject },
             Body: { Html: { Charset: "UTF-8", Data: content.html }, Text: { Charset: "UTF-8", Data: content.text } } } },
-        }), { abortSignal: AbortSignal.timeout(20_000) });
+        }), { abortSignal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
         messageId = result.MessageId;
       } catch (error) {
         const code = messageText(error);
@@ -108,12 +119,15 @@ export async function dispatchMail(workspace: string | null, keyPrefix?: string)
           "update outbox set status=$2,last_error=$3,touched_at=now(),next_at=now()+make_interval(secs => $4),payload=case when $2='retry' then payload end where id=$1 and status='sending'",
           [job.id,status,code,60 * 2 ** (job.attempts - 1)],
         );
+        reportOutcome(job.kind, status, diagnosticErrors.has(code) ? code : "provider_error");
         continue;
       }
+      const status = messageId ? "accepted" : "unknown";
       await db.query(
         "update outbox set status=$2, message_id=$3, payload=null, touched_at=now(), last_error=$4 where id=$1 and status='sending'",
-        [job.id,messageId ? "accepted" : "unknown",messageId ?? null,messageId ? null : "No SES message ID in response"],
+        [job.id,status,messageId ?? null,messageId ? null : "No SES message ID in response"],
       );
+      reportOutcome(job.kind, status, messageId ? undefined : "missing_acknowledgement");
     }
   } finally {
     ses.destroy();

@@ -19,6 +19,7 @@ x-neander:
     service: web
     port: 8080
     root_probe: /
+    startup_probe: /ready
   environment:
     - service: web
       name: NEANDER_AUTH_ACCOUNT_LINK_URL

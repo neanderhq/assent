@@ -46,6 +46,11 @@ test("a verified sender shares an invitation budget across workspaces", async (t
   const budgets = new Map();
   const outbox = [];
   const invites = [];
+  const member = (args) => ({ rows: [{ id: "member-" + args[0], role: "admin" }] });
+  t.mock.method(pg.Pool.prototype, "query", async (sql, args) => {
+    assert.match(sql, /^select id,email,name,role,active from members /);
+    return member(args);
+  });
   t.mock.method(pg.Pool.prototype, "connect", async () => ({
     release() {},
     async query(sql, args) {
@@ -53,7 +58,7 @@ test("a verified sender shares an invitation budget across workspaces", async (t
       if (["begin", "commit", "rollback"].includes(statement)) return {};
       if (statement.startsWith("select * from workspaces")) return { rows: [{ id: args[0], name: args[0] }] };
       if (statement.startsWith("select id,email,name,role,active from members")) {
-        return { rows: [{ id: "member-" + args[0], role: "admin" }] };
+        return member(args);
       }
       if (statement.startsWith("select id from members")) return { rowCount: 0 };
       if (statement.startsWith("select id from invites")) return { rows: [] };

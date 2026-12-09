@@ -43,6 +43,7 @@ export async function readWorkspace(id: string, db = database() as Pick<PoolClie
 export async function inWorkspace<T>(
   id: string, actor: Actor, act: (db: PoolClient, workspace: Workspace, member: Member) => Promise<T>,
 ) {
+  await membership(id, actor);
   return transaction(async (db) => {
     const workspace = await readWorkspace(id, db, true);
     const member = await membership(id, actor, db);

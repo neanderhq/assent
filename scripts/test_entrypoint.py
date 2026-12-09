@@ -21,6 +21,22 @@ class StarterEntrypointTests(unittest.TestCase):
             ], capture_output=True, text=True, timeout=30, check=True)
             self.assertEqual(result.stdout, value)
 
+    def test_runtime_can_execute_the_aws_credential_process(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            helper = Path(tmp) / "credentials-helper"
+            helper.write_text("printf '%s' credential-process-ran\n")
+            helper.chmod(0o644)  # Models the read-only helper mount in Cloud Run.
+            program = (
+                "const {execSync} = require('node:child_process');"
+                "process.stdout.write(execSync('/bin/sh /run/neander-aws/credentials-helper'));"
+            )
+            result = subprocess.run([
+                "docker", "run", "--rm", "--network", "none",
+                "-v", f"{helper}:/run/neander-aws/credentials-helper:ro",
+                os.environ.get('NEANDER_TEMPLATE_IMAGE', 'neander-app-starter:ci'), "node", "-e", program,
+            ], capture_output=True, text=True, timeout=30, check=True)
+            self.assertEqual(result.stdout, "credential-process-ran")
+
 
 if __name__ == "__main__":
     unittest.main()
