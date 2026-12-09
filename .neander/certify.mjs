@@ -1,0 +1,135 @@
+import assert from 'node:assert/strict';
+import { randomUUID } from 'node:crypto';
+import { writeFile } from 'node:fs/promises';
+import { setTimeout as pause } from 'node:timers/promises';
+
+const origin = new URL(process.env.NEANDER_CERTIFICATION_ORIGIN);
+const inbox = { address: process.env.NEANDER_CERTIFICATION_INBOX, token: process.env.NEANDER_CERTIFICATION_MAIL_TOKEN };
+assert.equal(origin.protocol, 'https:');
+assert.equal(origin.href, origin.origin + '/');
+assert.ok(inbox.address && inbox.token, 'Require the disposable staging inbox');
+
+async function app(path, { method = 'GET', body, status = 200, headers = {} } = {}) {
+  const json = body !== undefined && typeof body !== 'string' && !(body instanceof FormData);
+  const response = await fetch(new URL(path, origin), {
+    method, redirect: 'error', signal: AbortSignal.timeout(25_000),
+    headers: { Origin: origin.origin, ...(json ? { 'Content-Type': 'application/json' } : {}), ...headers },
+    body: json ? JSON.stringify(body) : body,
+  });
+  assert.equal(response.status, status, `${method} ${path}`);
+  return response;
+}
+
+async function mail(path, token, { method = 'GET', body, status = 200 } = {}) {
+  const response = await fetch(new URL(path, 'https://api.mail.tm'), {
+    method, redirect: 'error', signal: AbortSignal.timeout(15_000),
+    headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}),
+      ...(body ? { 'Content-Type': 'application/json' } : {}) },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  assert.equal(response.status, status, 'Read or manage the staging mailbox');
+  return status === 204 ? null : response.json();
+}
+
+async function waitForMail(box, subject, matches, timeout = 180_000) {
+  const inspected = new Set();
+  const deadline = Date.now() + timeout;
+  while (Date.now() < deadline) {
+    for (const row of (await mail('/messages', box.token))['hydra:member']) {
+      if (inspected.has(row.id) || !subject.test(row.subject)) continue;
+      const message = await mail('/messages/' + encodeURIComponent(row.id), box.token);
+      if (message.to.some(to => to.address === box.address) && matches(message.text ?? '')) return message;
+      inspected.add(row.id);
+    }
+    await pause(3_000);
+  }
+  throw new Error('No matching message arrived from this deployment');
+}
+
+function findLink(text, path, predicate) {
+  return (text.match(/https:\/\/[^\s<>]+/g) ?? []).map(raw => new URL(raw)).find(link =>
+    link.origin === origin.origin && (path === undefined || link.pathname === path) && predicate(link));
+}
+
+function passed(reference) {
+  return { status: 'passed', reference };
+}
+
+const ready = await app('/ready');
+assert.equal(await ready.text(), '');
+assert.equal(ready.headers.has('set-cookie'), false);
+assert.deepEqual(await (await app('/api/ready')).json(), { status: 'ready' });
+
+async function withSecondInbox(test) {
+  const domains = await mail('/domains');
+  const domain = domains['hydra:member'].find(row => row.isActive && !row.isPrivate)?.domain;
+  assert.ok(domain, 'Require a staging mailbox domain');
+  const credentials = { address: 'clone-probe-' + randomUUID() + '@' + domain, password: randomUUID() };
+  const { id } = await mail('/accounts', null, { method: 'POST', body: credentials, status: 201 });
+  assert.ok(id, 'Mailbox creation returns an ID');
+  const { token } = await mail('/token', null, { method: 'POST', body: credentials });
+  try {
+    return await test({ address: credentials.address, token });
+  } finally {
+    await mail('/accounts/' + encodeURIComponent(id), token, { method: 'DELETE', status: 204 });
+  }
+}
+
+const api = '/api/app';
+const post = (path, body, headers, status) => app(api + path, { method: 'POST', body, headers, status });
+async function enroll(box) {
+  const credentials = { email: box.address, password: 'Assent-cert-' + randomUUID() };
+  const verificationPath = '/auth/action';
+  const isVerification = url => url.searchParams.get('mode') === 'verifyEmail' && url.searchParams.has('code');
+  await post('/auth/signup', credentials);
+  const message = await waitForMail(box, /^Verify your Assent email address$/, text =>
+    findLink(text, verificationPath, isVerification));
+  const link = findLink(message.text, verificationPath, isVerification);
+  await post('/auth/action', { mode: 'verifyEmail', code: link.searchParams.get('code') });
+  const session = await post('/auth/signin', credentials);
+  assert.equal((await session.json()).verified, true, 'Redeemed verification enables sign-in');
+  const cookies = session.headers.getSetCookie().map(value => value.split(';', 1)[0]);
+  assert.ok(cookies.length, 'Verified sign-in establishes a session');
+  return { headers: { Cookie: cookies.join('; ') }, message: message.id };
+}
+
+const receipt = await withSecondInbox(async reviewerBox => {
+  const owner = await enroll(inbox);
+  const name = 'Fictional Assent team ' + randomUUID();
+  const { id } = await (await post('/workspaces', { name, displayName: 'Fictional administrator', intent: randomUUID() },
+    owner.headers, 201)).json();
+  const workspace = '/workspaces/' + id;
+  await post(workspace + '/invites', { email: reviewerBox.address, role: 'finance' }, owner.headers, 201);
+  const inviteLink = text => findLink(text, undefined, link => /^\/invite\/[\w-]{43}$/.test(link.pathname));
+  const invitation = await waitForMail(reviewerBox, /invited/i, inviteLink);
+  const invitePath = inviteLink(invitation.text).pathname;
+  const reviewer = await enroll(reviewerBox);
+  await post(invitePath, { displayName: 'Fictional reviewer' }, reviewer.headers);
+  const settings = await (await app(api + workspace + '/settings', { headers: owner.headers })).json();
+  const finance = settings.members.find(member => member.role === 'finance');
+  assert.ok(finance?.id, 'Invited finance reviewer appears in the workspace');
+  await post(workspace + '/policy', { poAuthority: 'assent', financeReviewer: finance.id, financeCategories: ['Software'],
+    financeThresholds: [], departmentReviewers: [] }, owner.headers);
+
+  const quote = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jSfkAAAAASUVORK5CYII=', 'base64');
+  const form = new FormData();
+  for (const [key, value] of Object.entries({ intent: randomUUID(), title: 'Fictional software purchase',
+    vendor: 'Fieldnote Studio', amount: '42.00', currency: 'USD', department: 'Design', category: 'Software',
+    reason: 'Disposable staging certification' })) form.set(key, value);
+  form.set('quote', new Blob([quote], { type: 'image/png' }), 'fictional-quote.png');
+  const request = await (await post(workspace + '/requests', form, owner.headers, 201)).json();
+  const purchase = workspace + '/requests/' + request.id;
+  const read = await (await app(api + purchase, { headers: owner.headers })).json();
+  assert.equal(read.current.id, request.id);
+  await app(api + purchase + '/quote/1', { status: 401 });
+  const attachment = await app(api + purchase + '/quote/1', { headers: reviewer.headers });
+  assert.deepEqual(Buffer.from(await attachment.arrayBuffer()), quote);
+  await post(purchase + '/decision', { revision: 1, outcome: 'approved' }, reviewer.headers);
+  await post('/auth/signout', {}, owner.headers);
+  await post('/auth/signout', {}, reviewer.headers);
+
+  return { auth: passed('verified-finance-member:' + finance.id), database: passed('purchase:' + request.id),
+    storage: passed('reviewer-quote:' + request.id), email: passed('verification:' + owner.message) };
+});
+
+await writeFile(process.argv[2], JSON.stringify(receipt));
