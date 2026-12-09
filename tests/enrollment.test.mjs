@@ -44,7 +44,12 @@ export class AppError extends Error {
 }
 
 export const database = () => ({
-  query: async (sql) => {
+  query: async (sql, params) => {
+    if (sql==="delete from sessions where user_id=$1") {
+      assert.deepEqual(params,[user.uid]);
+      legacySession = false;
+      return;
+    }
     if (sql.startsWith("insert into auth_limits")) return {rows:[{attempts:1}]};
     assert.match(sql,/^insert into sessions /);
   },
@@ -53,10 +58,10 @@ export const database = () => ({
 export const enrollmentDatabase = () => ({
   connect: async () => ({
     query: async (sql, params) => {
-      if (sql.startsWith("select pg_try_advisory_lock")) return {rows:[{acquired:true}]};
-      assert.equal(sql,"delete from sessions where user_id=$1");
-      assert.deepEqual(params,[user.uid]);
-      legacySession = false;
+      if (sql==="begin" || sql==="commit" || sql==="rollback") return;
+      assert.match(sql,/^select pg_try_advisory_xact_lock/);
+      assert.deepEqual(params,["enrollment:"+email]);
+      return {rows:[{acquired:true}]};
     },
     release: () => {},
   }),

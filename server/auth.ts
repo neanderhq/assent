@@ -150,10 +150,12 @@ export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code
   const db = await enrollmentDatabase().connect().catch(() => {
     throw new AppError(503,"Verification is busy. Try again shortly.");
   });
+  let discard = false;
   try {
-    // Keep provider calls outside the shared application pool and refuse duplicate work.
+    // Pin the lock to the transaction, including through transaction-pooling proxies.
+    await db.query("begin");
     const {rows:[lock]} = await db.query<{acquired:boolean}>(
-      "select pg_try_advisory_lock(hashtextextended($1,0)) as acquired",["enrollment:" + email.toLowerCase()],
+      "select pg_try_advisory_xact_lock(hashtextextended($1,0)) as acquired",["enrollment:" + email.toLowerCase()],
     );
     if (!lock.acquired) throw new AppError(429,"Verification is already in progress. Try again shortly.");
     const client = tenant();
@@ -162,9 +164,14 @@ export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code
 
     await client.updateUser(user.uid,{password});
     await client.revokeRefreshTokens(user.uid);
-    await db.query("delete from sessions where user_id=$1",[user.uid]);
+    // Commit local invalidation before enabling the verified identity upstream.
+    await database().query("delete from sessions where user_id=$1",[user.uid]);
     await provider("update",{oobCode:code});
+    await db.query("commit");
+  } catch (error) {
+    try { await db.query("rollback"); } catch { discard = true; }
+    throw error;
   } finally {
-    db.release(true);
+    db.release(discard);
   }
 }

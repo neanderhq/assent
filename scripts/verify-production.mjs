@@ -79,9 +79,10 @@ async function assertReadiness(status) {
 
 async function verifyCredentialRecovery() {
   const email="assent-credential-recovery@example.test";
-  const accountRequest=(action)=>fetch(origin+"/api/app/auth/"+action,{
+  const password="Fictional credential recovery ABC1!", competingPassword="Fictional competing credential 42!";
+  const accountRequest=(action, value=password)=>fetch(origin+"/api/app/auth/"+action,{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({email,password:"Fictional credential recovery ABC1!"}),
+    body:JSON.stringify({email,password:value}),
   });
   const outbox=()=>db.query("select kind,status from outbox where recipient=$1",[email]);
   identity.setMetadataDenied(true);
@@ -128,26 +129,28 @@ async function verifyCredentialRecovery() {
   assert.ok(href,"Expected an enrollment link in the disposable inbox");
   const code=new URL(href).searchParams.get("code");
   assert.ok(code);
-  const verify=()=>fetch(origin+"/api/app/auth/action",{
+  const verify=(password)=>fetch(origin+"/api/app/auth/action",{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({mode:"verifyEmail",code,password:"Fictional credential recovery ABC1!"}),
+    body:JSON.stringify({mode:"verifyEmail",code,password}),
     signal:AbortSignal.timeout(8_000),
   });
   const lookup=identity.holdNextUserLookup();
-  const completion=verify();
+  const completion=verify(password);
   try {
     assert.equal(await Promise.race([
       lookup.received.then(()=>"lookup"),
       completion.then(()=>"response"),
       delay(5_000,"timeout",{ref:false}),
     ]),"lookup");
-    assert.equal((await verify()).status,429);
+    assert.equal((await verify(competingPassword)).status,429);
     await assertReadiness(200);
   } finally {
     lookup.release();
     const completed=await completion;
     assert.equal(completed.status,200);
   }
+  assert.equal((await accountRequest("signin",competingPassword)).status,401);
+  assert.equal((await (await accountRequest("signin")).json()).verified,true);
 }
 
 try {
