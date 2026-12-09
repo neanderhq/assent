@@ -467,28 +467,59 @@ test("concurrent drains skip newly accepted invitations and a later drain clears
   assert.equal(send.mock.callCount(), 1);
 });
 
-test("a decision recorded after cleanup prevents its review mail from being claimed", async (t) => {
+test("review mail that becomes ineligible after cleanup is skipped at claim and cleared on the next drain", async (t) => {
   mockMailEnvironment(t);
   mockEnvironment(t, { ASSENT_OUTBOX_SECRET: outboxSecret });
   const jobs = [];
   await queueFixtureMail(jobs, "review", "decided-request", { revision: 2 });
+  await queueFixtureMail(jobs, "review", "superseded-request", { status: "retry", revision: 2 });
+  await queueFixtureMail(jobs, "review", "inactive-reviewer-request", { revision: 1 });
+  await queueFixtureMail(jobs, "review", "changed-recipient-request", { status: "retry", revision: 1 });
   await queueFixtureMail(jobs, "review", "pending-request", { revision: 1 });
-  const [decided, pending] = jobs;
-  let cleanupFinished = false;
+  const [decided, superseded, inactive, changedRecipient, pending] = jobs;
+  const staleJobs = [decided, superseded, inactive, changedRecipient];
+  const reviews = new Map(jobs.map(({ relatedId, revision, recipient }) => [relatedId, {
+    currentRevision: revision, reviewerActive: true, reviewerEmail: recipient, decided: false,
+  }]));
+  const reviewEligibility = "(job.kind<>'review' or exists ( select 1 from requests r " +
+    "join request_revisions v on v.request_id=r.id and v.revision=r.current_revision " +
+    "join members m on m.id=v.reviewer_id " +
+    "where r.id=job.related_id and r.current_revision=job.related_revision " +
+    "and m.active and m.email=job.recipient " +
+    "and not exists (select 1 from decisions d where d.request_id=r.id and d.revision=r.current_revision) ))";
+  const awaitingClaim = (job) => ["queued", "retry"].includes(job.status);
+  function eligible(job) {
+    const review = reviews.get(job.relatedId);
+    return review?.currentRevision === job.revision && review.reviewerActive &&
+      review.reviewerEmail === job.recipient && !review.decided;
+  }
+  let cleanups = 0;
+  let claims = 0;
   const send = t.mock.method(SESv2Client.prototype, "send", async () => ({ MessageId: "fixture-message" }));
   t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
     if (sql.startsWith("update outbox set status='unknown'")) return {};
+    const statement = sql.replace(/\s+/g, " ");
     if (sql.startsWith("update outbox job set status='obsolete'")) {
-      cleanupFinished = true;
+      assert.match(statement, /set status='obsolete', payload=null where status in \('queued','retry'\)/);
+      assert.ok(statement.includes(`expires_at<=now() or not ( ${reviewEligibility} and `),
+        "cleanup must negate the complete review eligibility predicate");
+      for (const job of jobs) {
+        if (awaitingClaim(job) && !eligible(job)) Object.assign(job, { status: "obsolete", payload: null });
+      }
+      if (++cleanups === 1) {
+        // These changes become visible after the first cleanup and before the first claim.
+        reviews.get(decided.relatedId).decided = true;
+        reviews.get(superseded.relatedId).currentRevision++;
+        reviews.get(inactive.relatedId).reviewerActive = false;
+        reviews.get(changedRecipient.relatedId).reviewerEmail = "updated-reviewer@example.test";
+      }
       return {};
     }
     if (sql.startsWith("update outbox set status='sending'")) {
-      assert.equal(cleanupFinished, true);
-      const decision = { requestId: decided.relatedId, revision: decided.revision };
-      const checksReview = /job\.kind<>'review' or exists\s*\(\s*select 1 from requests r/.test(sql) &&
-        /not exists \(select 1 from decisions d where d\.request_id=r\.id and d\.revision=r\.current_revision\)/.test(sql);
-      const job = jobs.find((candidate) => candidate.status === "queued" &&
-        (!checksReview || candidate.relatedId !== decision.requestId || candidate.revision !== decision.revision));
+      assert.equal(++claims, cleanups);
+      assert.ok(statement.includes(`and ${reviewEligibility} and `),
+        "claim must enforce the complete review eligibility predicate");
+      const job = jobs.find((candidate) => awaitingClaim(candidate) && eligible(candidate));
       if (!job) return { rows: [] };
       job.status = "sending";
       job.attempts++;
@@ -504,7 +535,21 @@ test("a decision recorded after cleanup prevents its review mail from being clai
 
   await dispatchMail(workspace, undefined, 1);
 
-  assert.deepEqual(jobs.map(({ status, attempts }) => [status, attempts]), [["queued", 0], ["accepted", 1]]);
+  assert.deepEqual(staleJobs.map(({ status, attempts }) => [status, attempts]), [
+    ["queued", 0], ["retry", 0], ["queued", 0], ["retry", 0],
+  ]);
+  for (const job of staleJobs) assert.ok(job.payload?.body);
+  assert.deepEqual([pending.status, pending.attempts], ["accepted", 1]);
   assert.equal(send.mock.callCount(), 1);
   assert.deepEqual(send.mock.calls[0].arguments[0].input.Destination.ToAddresses, [pending.recipient]);
+
+  await dispatchMail(workspace, undefined, 1);
+
+  assert.equal(cleanups, 2);
+  assert.equal(claims, 2);
+  assert.deepEqual(staleJobs.map(({ status, attempts, payload }) => [status, attempts, payload]), [
+    ["obsolete", 0, null], ["obsolete", 0, null], ["obsolete", 0, null], ["obsolete", 0, null],
+  ]);
+  assert.deepEqual([pending.status, pending.attempts], ["accepted", 1]);
+  assert.equal(send.mock.callCount(), 1);
 });
