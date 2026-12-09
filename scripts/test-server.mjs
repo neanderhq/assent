@@ -1,3 +1,4 @@
+import assert from 'node:assert/strict';
 import { createServer } from 'node:net';
 import { setTimeout } from 'node:timers/promises';
 export async function freePort() {
@@ -11,4 +12,18 @@ export async function waitReady(origin, exited=()=>false) {
     await setTimeout(200);
   }
   throw new Error('Application did not become healthy');
+}
+
+export async function assertStartupReadiness(origin, expected) {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const response = await fetch(origin + '/ready', { redirect: 'manual', signal: AbortSignal.timeout(2000) });
+    assert.equal(response.headers.get('location'), null);
+    assert.equal(response.headers.get('set-cookie'), null);
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(await response.text(), '');
+    if (response.status === expected) return;
+    assert.equal(response.status, 503, 'Startup probe returned an unexpected status');
+    await setTimeout(200);
+  }
+  throw new Error('Startup probe did not return HTTP ' + expected);
 }

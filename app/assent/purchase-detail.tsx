@@ -17,7 +17,8 @@ export const statusLabel = {pending:"Awaiting approval",approved:"Approved",reje
 export const poLabel = (value:number) => "PO-" + String(value).padStart(6,"0");
 
 function Status({status}:{status:Purchase["status"]}) {
-  return <Badge variant="outline" className={"assent-status assent-status-"+status}>{statusLabel[status]}</Badge>;
+  const variant = status==="rejected" ? "destructive" : status==="approved" ? "secondary" : "outline";
+  return <Badge variant={variant}>{statusLabel[status]}</Badge>;
 }
 
 function Decision({path,purchase}: {path:string;purchase:Purchase}) {
