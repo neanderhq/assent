@@ -383,23 +383,28 @@ test("a revocation after mail cleanup makes the pending job obsolete before clai
   assert.equal(send.mock.callCount(), 0);
 });
 
-test("concurrent drains skip invitations accepted after cleanup and send the eligible job once", async (t) => {
+async function queueFixtureMail(jobs, kind, relatedId, { status = "queued", revision } = {}) {
+  await queueMail({
+    async query(_sql, [id, , kind, , recipient, payload, , relatedId, revision]) {
+      jobs.push({ id, kind, recipient, payload, relatedId, revision, status, attempts: 0 });
+    },
+  }, {
+    kind, key: `${kind}:${relatedId}`, recipient: `${relatedId}@example.test`, workspace, relatedId, revision,
+    expires: new Date(Date.now() + 60_000),
+    content: { subject: "Notification", html: "<p>Notification</p>", text: "Notification" },
+  });
+}
+
+test("concurrent drains skip newly accepted invitations and a later drain clears their payloads", async (t) => {
   mockMailEnvironment(t);
   mockEnvironment(t, { ASSENT_OUTBOX_SECRET: outboxSecret });
   const jobs = [];
-  for (const [invite, status] of [["queued-invite", "queued"], ["retry-invite", "retry"], ["open-invite", "queued"]]) {
-    await queueMail({
-      async query(_sql, [id, , kind, , recipient, payload, , relatedId]) {
-        jobs.push({ id, kind, recipient, payload, relatedId, status, attempts: 0 });
-      },
-    }, {
-      kind: "invite", key: `invite:${invite}`, recipient: `${invite}@example.test`, workspace,
-      relatedId: invite, expires: new Date(Date.now() + 60_000),
-      content: { subject: "Invitation", html: "<p>Invitation</p>", text: "Invitation" },
-    });
-  }
+  await queueFixtureMail(jobs, "invite", "queued-invite");
+  await queueFixtureMail(jobs, "invite", "retry-invite", { status: "retry" });
+  await queueFixtureMail(jobs, "invite", "open-invite");
   const [queued, retry, open] = jobs;
   const acceptedInvites = new Set();
+  const inviteEligibility = /job\.kind<>'invite' or exists\s*\(\s*select 1 from invites i where i\.id=job\.related_id and i\.accepted_at is null and i\.revoked_at is null/;
   const cleanup = Promise.withResolvers();
   let cleanups = 0;
   let claims = 0;
@@ -407,7 +412,15 @@ test("concurrent drains skip invitations accepted after cleanup and send the eli
   t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
     if (sql.startsWith("update outbox set status='unknown'")) return {};
     if (sql.startsWith("update outbox job set status='obsolete'")) {
-      assert.equal(acceptedInvites.size, 0);
+      assert.match(sql, /set status='obsolete', payload=null where status in \('queued','retry'\)/);
+      assert.match(sql, /expires_at<=now\(\) or not \(/);
+      assert.match(sql, inviteEligibility);
+      if (cleanups < 2) assert.equal(acceptedInvites.size, 0);
+      for (const job of jobs) {
+        if (["queued", "retry"].includes(job.status) && acceptedInvites.has(job.relatedId)) {
+          Object.assign(job, { status: "obsolete", payload: null });
+        }
+      }
       if (++cleanups === 2) {
         acceptedInvites.add(queued.relatedId);
         acceptedInvites.add(retry.relatedId);
@@ -420,7 +433,7 @@ test("concurrent drains skip invitations accepted after cleanup and send the eli
       assert.equal(acceptedInvites.size, 2);
       claims++;
       // Model the invitation predicate in the claim itself. Without it the stale rows sort first.
-      const checksInvite = /job\.kind<>'invite' or exists\s*\(\s*select 1 from invites i where i\.id=job\.related_id and i\.accepted_at is null and i\.revoked_at is null/.test(sql);
+      const checksInvite = inviteEligibility.test(sql);
       const job = jobs.find((candidate) => ["queued", "retry"].includes(candidate.status) &&
         (!checksInvite || !acceptedInvites.has(candidate.relatedId)));
       if (!job) return { rows: [] };
@@ -442,4 +455,56 @@ test("concurrent drains skip invitations accepted after cleanup and send the eli
   assert.deepEqual(jobs.map(({ status, attempts }) => [status, attempts]), [["queued", 0], ["retry", 0], ["accepted", 1]]);
   assert.equal(send.mock.callCount(), 1);
   assert.deepEqual(send.mock.calls[0].arguments[0].input.Destination.ToAddresses, [open.recipient]);
+  assert.ok(queued.payload?.body);
+  assert.ok(retry.payload?.body);
+
+  await dispatchMail(workspace, undefined, 1);
+
+  assert.equal(cleanups, 3);
+  assert.deepEqual([queued, retry].map(({ status, attempts, payload }) => [status, attempts, payload]), [
+    ["obsolete", 0, null], ["obsolete", 0, null],
+  ]);
+  assert.equal(send.mock.callCount(), 1);
+});
+
+test("a decision recorded after cleanup prevents its review mail from being claimed", async (t) => {
+  mockMailEnvironment(t);
+  mockEnvironment(t, { ASSENT_OUTBOX_SECRET: outboxSecret });
+  const jobs = [];
+  await queueFixtureMail(jobs, "review", "decided-request", { revision: 2 });
+  await queueFixtureMail(jobs, "review", "pending-request", { revision: 1 });
+  const [decided, pending] = jobs;
+  let cleanupFinished = false;
+  const send = t.mock.method(SESv2Client.prototype, "send", async () => ({ MessageId: "fixture-message" }));
+  t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
+    if (sql.startsWith("update outbox set status='unknown'")) return {};
+    if (sql.startsWith("update outbox job set status='obsolete'")) {
+      cleanupFinished = true;
+      return {};
+    }
+    if (sql.startsWith("update outbox set status='sending'")) {
+      assert.equal(cleanupFinished, true);
+      const decision = { requestId: decided.relatedId, revision: decided.revision };
+      const checksReview = /job\.kind<>'review' or exists\s*\(\s*select 1 from requests r/.test(sql) &&
+        /not exists \(select 1 from decisions d where d\.request_id=r\.id and d\.revision=r\.current_revision\)/.test(sql);
+      const job = jobs.find((candidate) => candidate.status === "queued" &&
+        (!checksReview || candidate.relatedId !== decision.requestId || candidate.revision !== decision.revision));
+      if (!job) return { rows: [] };
+      job.status = "sending";
+      job.attempts++;
+      return { rows: [{ ...job }] };
+    }
+    assert.match(sql, /update outbox set status=\$2, message_id=\$3, payload=null/);
+    const [id, status] = parameters;
+    const job = jobs.find((candidate) => candidate.id === id);
+    assert.equal(job.status, "sending");
+    Object.assign(job, { status, payload: null });
+    return {};
+  });
+
+  await dispatchMail(workspace, undefined, 1);
+
+  assert.deepEqual(jobs.map(({ status, attempts }) => [status, attempts]), [["queued", 0], ["accepted", 1]]);
+  assert.equal(send.mock.callCount(), 1);
+  assert.deepEqual(send.mock.calls[0].arguments[0].input.Destination.ToAddresses, [pending.recipient]);
 });
