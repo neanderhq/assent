@@ -25,7 +25,7 @@ The [Drizzle migration](drizzle/0000_assent.sql) defines workspaces, memberships
 
 Use Node **24.22.3** and pnpm **11.18.0** from [the runtime pin](mise.toml).
 
-The production image copies that same Node binary into a digest-pinned minimal Debian 13 runtime. It retains UID/GID 1000 and the literal environment-bundle entrypoint, using the image's BusyBox shell. Build tools and npm stay in the build stage; Dependabot checks the runtime image weekly.
+The production image copies that same Node binary into the maintained, digest-pinned Alpine runtime. It retains UID/GID 1000 and uses `/bin/sh` for the environment-bundle entrypoint and AWS credential process. Build tools and npm stay in the build stage.
 
 ```sh
 pnpm install --frozen-lockfile
