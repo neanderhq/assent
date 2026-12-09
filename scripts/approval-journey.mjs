@@ -88,7 +88,6 @@ async function signUp(page,person,origin,ses,activation,onStage) {
   await activate(page.getByRole("button",{name:"Create account",exact:true}));
   if(onStage) await onStage("account-create");
   await page.getByLabel("Work email").fill(person.email);
-  await page.getByLabel("Password",{exact:true}).fill(password);
   await activate(page.getByRole("button",{name:"Create account",exact:true}));
   await expect(page.getByRole("heading",{name:"Check your email"})).toBeVisible();
   await pauseRecording();
@@ -96,7 +95,8 @@ async function signUp(page,person,origin,ses,activation,onStage) {
   const message=await ses.mail(person.email,verify);
   await openFromMail(page,message,origin);
   if(onStage) await onStage("verify-email");
-  await activate(page.getByRole("button",{name:"Verify email",exact:true}));
+  await page.getByLabel("New password",{exact:true}).fill(password);
+  await activate(page.getByRole("button",{name:"Verify email and save password",exact:true}));
   await expect(page.getByRole("heading",{name:"Email verified"})).toBeVisible();
   await pauseRecording();
   await activate(page.getByRole("link",{name:"Continue to sign in"}));
