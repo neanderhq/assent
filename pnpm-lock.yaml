@@ -11,6 +11,9 @@ importers:
 
   .:
     dependencies:
+      '@aws-sdk/client-scheduler':
+        specifier: 3.1182.0
+        version: 3.1182.0
       '@aws-sdk/client-sesv2':
         specifier: 3.1182.0
         version: 3.1182.0
@@ -114,6 +117,10 @@ packages:
   '@alloc/quick-lru@5.3.0':
     resolution: {integrity: sha512-U4+70Pc5ZS9osnCBCE5Jha/ciHM+Yp+CNMNC/7HvYbNRk1Ldd+f7qO65W5qfhu/TCv+/ozljlXXe9Nj8419DMA==}
     engines: {node: '>=10'}
+
+  '@aws-sdk/client-scheduler@3.1182.0':
+    resolution: {integrity: sha512-ckA5IAa8/tGaKtiJc4yx04kAw3Fjo0trP3/smyWLR0kMmk97+YUopLAAR55ntIjMy0C8BSOQgRjQtGKNf3wulw==}
+    engines: {node: '>=20.0.0'}
 
   '@aws-sdk/client-sesv2@3.1182.0':
     resolution: {integrity: sha512-AQjv0eihdCHHYdLfdO+dfCSWPkei6VrWIxqJW3laWB6MDulZLphwhbandIajgtiYKBl2aHpk3I3z6nRGo6wg/w==}
@@ -4207,6 +4214,17 @@ packages:
 snapshots:
 
   '@alloc/quick-lru@5.3.0': {}
+
+  '@aws-sdk/client-scheduler@3.1182.0':
+    dependencies:
+      '@aws-sdk/core': 3.981.2
+      '@aws-sdk/credential-provider-node': 3.972.100
+      '@aws-sdk/types': 3.975.1
+      '@smithy/core': 3.41.1
+      '@smithy/fetch-http-handler': 5.8.1
+      '@smithy/node-http-handler': 4.14.2
+      '@smithy/types': 4.20.0
+      tslib: 2.8.1
 
   '@aws-sdk/client-sesv2@3.1182.0':
     dependencies:

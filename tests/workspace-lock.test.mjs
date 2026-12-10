@@ -353,6 +353,16 @@ test("a revocation after mail cleanup makes the pending job obsolete before clai
       if (sql.startsWith("select * from workspaces")) return { rows: [{ id: workspace }] };
       if (sql.startsWith("select id,email,name,role,active")) return { rows: [member] };
       if (sql.startsWith("update invites set revoked_at")) return { rowCount: 1 };
+      if (sql.startsWith("select id, kind, recipient, workspace_id,")) {
+        assert.equal(cleanedUp, true);
+        assert.deepEqual(await revokeInvite(workspace, admin, invite), { revoked: true });
+        assert.match(sql, /from outbox job[\s\S]*status in \('queued','retry'\)/);
+        assert.match(sql, /from invites i where i.id=job.related_id and i.accepted_at is null and i.revoked_at is null/);
+        assert.match(sql, /for update skip locked/);
+        assert.deepEqual(job, { status: "obsolete", payload: null });
+        claimChecked = true;
+        return { rows: [] };
+      }
       assert.match(sql, /update outbox set status='obsolete', payload=null where workspace_id=\$1 and kind=\$2 and related_id=\$3 and status in \('queued','retry'\)/);
       assert.deepEqual(parameters, [workspace, "invite", invite, null]);
       pendingJob = { status: "obsolete", payload: null };
@@ -361,24 +371,16 @@ test("a revocation after mail cleanup makes the pending job obsolete before clai
   }));
   t.mock.method(pg.Pool.prototype, "query", async (sql) => {
     if (sql.startsWith("select id,email,name,role,active")) return { rows: [member] };
-    if (sql.startsWith("update outbox set status='unknown'")) return {};
+    if (sql.startsWith("update outbox set status='unknown'")) return { rows: [] };
     if (sql.startsWith("update outbox job set status='obsolete'")) {
       assert.equal(job.status, "retry");
       cleanedUp = true;
       return {};
     }
-    assert.match(sql, /update outbox set status='sending'/);
-    assert.equal(cleanedUp, true);
-    assert.deepEqual(await revokeInvite(workspace, admin, invite), { revoked: true });
-    assert.match(sql, /from outbox job.*status in \('queued','retry'\)/);
-    assert.match(sql, /from invites i where i.id=job.related_id and i.accepted_at is null and i.revoked_at is null/);
-    assert.match(sql, /for update skip locked/);
-    assert.deepEqual(job, { status: "obsolete", payload: null });
-    claimChecked = true;
-    return { rows: [] };
+    assert.fail("Unexpected mail query: " + sql);
   });
 
-  await dispatchMail(workspace);
+  await dispatchMail(undefined, undefined, 12, true);
   assert.equal(claimChecked, true);
   assert.equal(send.mock.callCount(), 0);
 });
@@ -392,6 +394,50 @@ async function queueFixtureMail(jobs, kind, relatedId, { status = "queued", revi
     kind, key: `${kind}:${relatedId}`, recipient: `${relatedId}@example.test`, workspace, relatedId, revision,
     expires: new Date(Date.now() + 60_000),
     content: { subject: "Notification", html: "<p>Notification</p>", text: "Notification" },
+  });
+}
+
+function mockMailClaims(t, jobs, eligible) {
+  const locked = new Set();
+  t.mock.method(pg.Pool.prototype, "connect", async () => {
+    let selected;
+    return {
+      release() { if (selected) locked.delete(selected.id); },
+      async query(sql, parameters) {
+        if (sql === "begin" || sql === "commit" || sql === "rollback") return {};
+        if (sql.startsWith("select id, kind, recipient, workspace_id,")) {
+          assert.match(sql, /for update skip locked/);
+          const allowed = eligible(sql);
+          selected = jobs.find((job) => !locked.has(job.id) && ["queued", "retry"].includes(job.status) && allowed(job));
+          if (!selected) return { rows: [] };
+          locked.add(selected.id);
+          return { rows: [{...selected,workspace_id:workspace,budget:"workspace"}] };
+        }
+        if (sql === "savepoint dispatch_budget") return {};
+        if (sql.includes("insert into auth_limits")) {
+          assert.ok(selected, "Only a selected delivery consumes dispatch budget");
+          if (selected.kind === "invite" && parameters[0].startsWith("invite-delivery:")) {
+            assert.deepEqual(parameters.slice(1),[900,1]);
+            return { rowCount: 1 };
+          }
+          if (parameters[0].startsWith("mail-dispatch:workspace:")) {
+            assert.deepEqual(parameters,["mail-dispatch:workspace:"+workspace,60,selected.kind === "invite" ? 12 : 8]);
+            return { rowCount: 1 };
+          }
+          if (parameters[0] === "mail-dispatch:workspace") {
+            assert.deepEqual(parameters,["mail-dispatch:workspace",60,selected.kind === "invite" ? 18 : 12]);
+            return { rowCount: 1 };
+          }
+          assert.deepEqual(parameters, ["mail-dispatch:total", 60, 30]);
+          return { rowCount: 1 };
+        }
+        assert.match(sql, /^update outbox set status='sending'/);
+        assert.equal(parameters[0], selected.id);
+        selected.status = "sending";
+        selected.attempts++;
+        return { rows: [{ ...selected }] };
+      },
+    };
   });
 }
 
@@ -409,8 +455,14 @@ test("concurrent drains skip newly accepted invitations and a later drain clears
   let cleanups = 0;
   let claims = 0;
   const send = t.mock.method(SESv2Client.prototype, "send", async () => ({ MessageId: "fixture-message" }));
+  mockMailClaims(t, jobs, (sql) => {
+    assert.equal(acceptedInvites.size, 2);
+    claims++;
+    assert.match(sql, inviteEligibility);
+    return (job) => !acceptedInvites.has(job.relatedId);
+  });
   t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
-    if (sql.startsWith("update outbox set status='unknown'")) return {};
+    if (sql.startsWith("update outbox set status='unknown'")) return { rows: [] };
     if (sql.startsWith("update outbox job set status='obsolete'")) {
       assert.match(sql, /set status='obsolete', payload=null where status in \('queued','retry'\)/);
       assert.match(sql, /expires_at<=now\(\) or not \(/);
@@ -429,18 +481,6 @@ test("concurrent drains skip newly accepted invitations and a later drain clears
       await cleanup.promise;
       return {};
     }
-    if (sql.startsWith("update outbox set status='sending'")) {
-      assert.equal(acceptedInvites.size, 2);
-      claims++;
-      // Model the invitation predicate in the claim itself. Without it the stale rows sort first.
-      const checksInvite = inviteEligibility.test(sql);
-      const job = jobs.find((candidate) => ["queued", "retry"].includes(candidate.status) &&
-        (!checksInvite || !acceptedInvites.has(candidate.relatedId)));
-      if (!job) return { rows: [] };
-      job.status = "sending";
-      job.attempts++;
-      return { rows: [{ ...job }] };
-    }
     assert.match(sql, /update outbox set status=\$2, message_id=\$3, payload=null/);
     const [id, status] = parameters;
     const job = jobs.find((candidate) => candidate.id === id);
@@ -449,7 +489,7 @@ test("concurrent drains skip newly accepted invitations and a later drain clears
     return {};
   });
 
-  await Promise.all([dispatchMail(workspace, undefined, 1), dispatchMail(workspace, undefined, 1)]);
+  await Promise.all([dispatchMail(undefined, undefined, 1, true), dispatchMail(undefined, undefined, 1, true)]);
 
   assert.equal(claims, 2);
   assert.deepEqual(jobs.map(({ status, attempts }) => [status, attempts]), [["queued", 0], ["retry", 0], ["accepted", 1]]);
@@ -458,7 +498,7 @@ test("concurrent drains skip newly accepted invitations and a later drain clears
   assert.ok(queued.payload?.body);
   assert.ok(retry.payload?.body);
 
-  await dispatchMail(workspace, undefined, 1);
+  await dispatchMail(undefined, undefined, 1, true);
 
   assert.equal(cleanups, 3);
   assert.deepEqual([queued, retry].map(({ status, attempts, payload }) => [status, attempts, payload]), [
@@ -496,8 +536,14 @@ test("review mail that becomes ineligible after cleanup is skipped at claim and 
   let cleanups = 0;
   let claims = 0;
   const send = t.mock.method(SESv2Client.prototype, "send", async () => ({ MessageId: "fixture-message" }));
+  mockMailClaims(t, jobs, (sql) => {
+    assert.equal(++claims, cleanups);
+    assert.ok(sql.replace(/\s+/g, " ").includes(`and ${reviewEligibility} and `),
+      "claim must enforce the complete review eligibility predicate");
+    return eligible;
+  });
   t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
-    if (sql.startsWith("update outbox set status='unknown'")) return {};
+    if (sql.startsWith("update outbox set status='unknown'")) return { rows: [] };
     const statement = sql.replace(/\s+/g, " ");
     if (sql.startsWith("update outbox job set status='obsolete'")) {
       assert.match(statement, /set status='obsolete', payload=null where status in \('queued','retry'\)/);
@@ -514,16 +560,6 @@ test("review mail that becomes ineligible after cleanup is skipped at claim and 
         reviews.get(changedRecipient.relatedId).reviewerEmail = "updated-reviewer@example.test";
       }
       return {};
-    }
-    if (sql.startsWith("update outbox set status='sending'")) {
-      assert.equal(++claims, cleanups);
-      assert.ok(statement.includes(`and ${reviewEligibility} and `),
-        "claim must enforce the complete review eligibility predicate");
-      const job = jobs.find((candidate) => awaitingClaim(candidate) && eligible(candidate));
-      if (!job) return { rows: [] };
-      job.status = "sending";
-      job.attempts++;
-      return { rows: [{ ...job }] };
     }
     assert.match(sql, /update outbox set status=\$2, message_id=\$3, payload=null/);
     const [id, status] = parameters;

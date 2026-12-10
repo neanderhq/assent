@@ -13,7 +13,7 @@ import { api, Choice, dataFrom, formatDate, Message, RetryState, TextField, useL
 type Settings = {
   workspace:Workspace; members:Member[];
   invites:{id:string;email:string;role:string;expires_at:string;accepted_at:string|null;revoked_at:string|null}[];
-  mail:{id:string;kind:string;recipient:string;status:string;attempts:number;last_error:string|null;next_at:string}[];
+  mail:{id:string;kind:string;recipient:string;status:string;attempts:number;last_error:string|null}[];
 };
 
 const capitalized = (value:string) => value.charAt(0).toUpperCase()+value.slice(1);
