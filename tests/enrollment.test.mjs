@@ -10,6 +10,7 @@ const user = {uid:"member",email,emailVerified:false,password:initialPassword};
 let revoked = false;
 let legacySession = true;
 let used = false;
+let recoveryPromoted = false;
 
 const identity = {
   getUserByEmail: async () => user,
@@ -51,6 +52,13 @@ export const database = () => ({
       return;
     }
     if (sql.startsWith("insert into auth_limits")) return {rows:[{attempts:1}]};
+    if (sql.startsWith("select dedupe_key,verified_recovery from outbox")) return {rows:[]};
+    if (sql.startsWith("update outbox set verified_recovery=true")) {
+      assert.deepEqual(params,[email]);
+      assert.equal(user.emailVerified,true);
+      recoveryPromoted = true;
+      return;
+    }
     assert.match(sql,/^insert into sessions /);
   },
 });
@@ -112,6 +120,7 @@ test("mailbox confirmation replaces a pending password before enabling sign-in",
   assert.equal(user.password,bootstrap);
   assert.equal((await authenticate(email,bootstrap)).verified,false);
   await applyEmailAction("verifyEmail",code,chosenPassword);
+  assert.equal(recoveryPromoted,true);
   assert.equal(await requestEnrollment(email),null);
   await assert.rejects(authenticate(email,bootstrap),{status:401});
   assert.equal((await authenticate(email,chosenPassword)).verified,true);

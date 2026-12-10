@@ -1,4 +1,5 @@
 import migrations from "../drizzle/meta/_journal.json";
+import { ensureAccountMailSchedule } from "./account-mail-schedule";
 import { database } from "./db";
 
 export async function dependenciesReady() {
@@ -16,7 +17,9 @@ export async function dependenciesReady() {
       query_timeout: 2_000,
     };
     const { rows: [state] } = await database().query<{ready: boolean}>(probe);
-    return state?.ready === true;
+    if(state?.ready !== true)return false;
+    if(process.env.NEANDER_EMAIL_FROM && process.env.AWS_SES_CONFIGURATION_SET)return await ensureAccountMailSchedule() === true;
+    return true;
   } catch {
     return false;
   }

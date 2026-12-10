@@ -1,6 +1,7 @@
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { createHash, randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { accountActionCode } from "./account-links";
 import { appOrigin, publicAuthConfig } from "./config";
 import { database, enrollmentDatabase, transaction } from "./db";
@@ -70,8 +71,35 @@ async function limit(kind: string, email: string, max: number) {
   return count.attempts <= max;
 }
 
+async function pendingAccountMail(kind: "verify"|"reset", email: string) {
+  const { rows: [pending] } = await database().query<{dedupe_key:string;verified_recovery:boolean}>(
+    "select dedupe_key,verified_recovery from outbox where workspace_id is null and kind=$1 and recipient=$2 " +
+    "and status in ('queued','retry') and expires_at>now() order by created_at desc,id limit 1",
+    [kind,email],
+  );
+  return pending;
+}
+
 async function accountMail(kind: "verify"|"reset", email: string, returnTo: string) {
-  if (!await limit(kind,email,3)) return null;
+  const pending = await pendingAccountMail(kind,email);
+  if(pending && (kind==="verify" || pending.verified_recovery || !await limit("reset-priority",email,3)))return pending.dedupe_key;
+  if(!pending && !await limit(kind,email,3))return null;
+  let verifiedRecovery=false;
+  if(kind==="reset"){
+    try{
+      const identity=await tenant().getUserByEmail(email);
+      if(identity.disabled)return null;
+      verifiedRecovery=identity.emailVerified;
+    }catch(error){
+      if((error as {code?:string}).code==="auth/user-not-found")return null;
+      throw error;
+    }
+  }
+  if(pending){
+    if(verifiedRecovery)await database().query(`update outbox set verified_recovery=true
+      where dedupe_key=$1 and status in ('queued','retry')`,[pending.dedupe_key]);
+    return pending.dedupe_key;
+  }
   const origin = appOrigin();
   const mode = kind === "verify" ? "verifyEmail" : "resetPassword";
   const code = await accountActionCode(kind,email);
@@ -82,7 +110,7 @@ async function accountMail(kind: "verify"|"reset", email: string, returnTo: stri
   if (returnTo !== "/") action.searchParams.set("returnTo",returnTo);
   const key = kind + ":" + createHash("sha256").update(code).digest("hex");
   await transaction((db) => queueMail(db,{
-    kind, recipient:email, key, content:renderMail(kind,action.toString()), expires:new Date(Date.now()+45*60_000),
+    kind, recipient:email, key, content:renderMail(kind,action.toString()), expires:new Date(Date.now()+45*60_000),verifiedRecovery,
   }));
   return key;
 }
@@ -142,6 +170,26 @@ export async function resetEmail(email: string, returnTo?: string) {
   return accountMail("reset",email,safeReturn(returnTo));
 }
 
+export async function reconcileRecoveryPriority() {
+  const db = database();
+  const { rows } = await db.query<{id:string;recipient:string}>(`select id,recipient from outbox
+    where workspace_id is null and kind='reset' and not verified_recovery
+      and status in ('queued','retry') and expires_at>now()
+    order by touched_at,id limit 12`);
+  if (!rows.length) return;
+  const addresses = [...new Set(rows.map(row=>row.recipient))];
+  const result = await Promise.race([
+    tenant().getUsers(addresses.map(email=>({email}))),
+    delay(2_500, undefined, {ref:false}),
+  ]);
+  if (!result) return;
+  const verified = result.users.filter(user=>user.emailVerified&&!user.disabled).map(user=>user.email?.toLowerCase()).filter(Boolean);
+  await db.query(`update outbox set verified_recovery=verified_recovery or recipient=any($2::text[]),
+    touched_at=case when status in ('queued','retry') then clock_timestamp() else touched_at end
+    where id=any($1::uuid[]) and expires_at>now() and status in ('queued','retry','sending')`,
+    [rows.map(row=>row.id),verified]);
+}
+
 export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code: string, password: string) {
   if (mode === "resetPassword") {
     await provider("resetPassword",{oobCode:code,newPassword:password});
@@ -177,5 +225,12 @@ export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code
     throw error;
   } finally {
     db.release(discard);
+  }
+  try {
+    await database().query(`update outbox set verified_recovery=true
+      where workspace_id is null and kind='reset' and recipient=$1
+        and status in ('queued','retry','sending') and expires_at>now()`,[email.toLowerCase()]);
+  } catch {
+    console.warn("Assent queued recovery mail will be reconciled by the scheduler.");
   }
 }

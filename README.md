@@ -13,7 +13,7 @@ Assent gives small teams one place to request and approve spending before they b
 
 ## Neander runtime
 
-Use normal Neander preview and Publish. [The Compose recipe](.neander/compose.yaml) declares the managed Neon database, Identity Platform tenant, private storage and outbound email. It also binds the current environment URL and an app-owned outbox encryption secret. The existing [container entrypoint](.neander/entrypoint.sh) loads the environment bundle. Assent uses the public URL binding for links in invitations, verification and reset messages, and approval notifications.
+Use normal Neander preview and Publish. [The Compose recipe](.neander/compose.yaml) declares the managed Neon database, Identity Platform tenant, private storage, outbound email and account mail scheduling. It also binds the current environment URL and an app-owned outbox encryption secret. The existing [container entrypoint](.neander/entrypoint.sh) loads the environment bundle. Assent uses the public URL binding for links in invitations, verification and reset messages, and approval notifications.
 
 Enrollment uses the tenant's native signup endpoint with its public API key.
 Assent discards the bootstrap credentials and uses the workload's tenant user
@@ -25,7 +25,9 @@ Verification and reset mail require the managed account-link URL. Assent authent
 
 The capability probe at `/api/ready` returns 503 until PostgreSQL can answer a query against the required Drizzle migration and application tables. The separate `/api/health` endpoint reports process liveness. The root probe checks the app entry at `/`.
 
-The [Drizzle migration](drizzle/0000_assent.sql) defines workspaces, memberships, approvals by revision, purchase orders, sessions and the delivery outbox. Provider acceptance means SES accepted the message for delivery. A known throttling response may be retried with the same payload. An uncertain acknowledgement is recorded for inspection in the workspace’s **Email activity**.
+The [Drizzle migration](drizzle/0000_assent.sql) defines workspaces, memberships, approvals by revision, purchase orders, sessions and the delivery outbox. Provider acceptance means SES accepted the message for delivery. A known throttling response may be retried with the same payload. Workspace admins can inspect review notifications in **Email activity** and invitation lifecycle in **People and invitations**. Operators with access to the deployment logs can look up rejected or uncertain invitation delivery by invitation ID in the `Assent SES outcome` entries.
+
+The mail scheduler registers at startup and checks once a minute for queued account and workspace messages. Verification mail has its own cap, with capacity held for password resets and workspace mail. Deferred invitations stay queued while their links remain valid.
 
 ## Development and verification
 

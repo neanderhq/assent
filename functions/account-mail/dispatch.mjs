@@ -1,0 +1,11 @@
+export async function handler(event) {
+  const origin = new URL(process.env.ASSENT_ACCOUNT_MAIL_ORIGIN);
+  if (origin.protocol !== "https:" || typeof event?.token !== "string" || !/^[A-Za-z0-9_-]{43}$/.test(event.token)) {
+    throw new Error("Assent account mail bindings are incomplete");
+  }
+  const response = await fetch(new URL("/api/jobs/account-mail", origin), {
+    method: "POST", headers: { Authorization: "Bearer " + event.token },
+    redirect: "error", signal: AbortSignal.timeout(25_000),
+  });
+  if (!response.ok) throw new Error("Assent account mail returned HTTP " + response.status);
+}

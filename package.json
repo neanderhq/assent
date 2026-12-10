@@ -21,6 +21,7 @@
     "test:template": "node scripts/test-template.mjs"
   },
   "dependencies": {
+    "@aws-sdk/client-scheduler": "3.1182.0",
     "@aws-sdk/client-sesv2": "3.1182.0",
     "@fontsource/inter": "5.3.0",
     "@google-cloud/storage": "7.22.0",

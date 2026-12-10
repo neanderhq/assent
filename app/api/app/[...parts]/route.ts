@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError, z } from "zod";
+import { ensureAccountMailSchedule } from "@/server/account-mail-schedule";
 import { applyEmailAction, authenticate, endSession, requestEnrollment, resetEmail, sessionActor, sessionName, sessionSeconds } from "@/server/auth";
 import { appOrigin } from "@/server/config";
 import { AppError, missing } from "@/server/errors";
@@ -32,6 +33,7 @@ async function actorFor(req: NextRequest) {
 }
 
 async function processMail(workspace: string | null, dedupeKey?: string, limit?: number) {
+  if (workspace === null) await ensureAccountMailSchedule();
   await dispatchMail(workspace, dedupeKey, limit).catch(reportMailFailure);
 }
 
@@ -123,7 +125,7 @@ export async function POST(req: NextRequest, context: Context) {
       if (space === "signup" || space === "resend") {
         const input = z.object({email:emailAddress,returnTo:z.string().optional()}).parse(await jsonBody(req));
         const key = await requestEnrollment(input.email,input.returnTo);
-        if (key) await processMail(null, key);
+        if (key) await processMail(null, key, 1);
         return result({verified:false,queued:!!key});
       }
       if (space === "signin") {
@@ -137,7 +139,7 @@ export async function POST(req: NextRequest, context: Context) {
       if (space === "forgot") {
         const input = z.object({email:emailAddress,returnTo:z.string().optional()}).parse(await jsonBody(req));
         const key = await resetEmail(input.email,input.returnTo);
-        if (key) await processMail(null, key);
+        if (key) await processMail(null, undefined, 1);
         return result({requested:true});
       }
       if (space === "action") {
@@ -165,11 +167,7 @@ export async function POST(req: NextRequest, context: Context) {
     }
     if (page === "invites") {
       if (item && action === "revoke" && !part) return result(await revokeInvite(id,actor,identifier.parse(item)));
-      if (!item) {
-        const saved = await sendInvite(id,actor,inviteInput.parse(await jsonBody(req)));
-        await processMail(id, "invite:" + saved.id);
-        return result(saved,201);
-      }
+      if (!item) return result(await sendInvite(id,actor,inviteInput.parse(await jsonBody(req))),201);
     }
     if (page === "requests") {
       if (!item) {
