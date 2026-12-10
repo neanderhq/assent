@@ -136,9 +136,14 @@ async function verifyCredentialRecovery() {
   assert.equal(ses.messages(email,/Reset/).length,0);
 
   await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key='mail-dispatch'");
-  const retried = await accountRequest("forgot");
-  assert.equal(retried.status,200);
-  assert.deepEqual(await retried.json(),{requested:true});
+  const schedule = ses.accountSchedule;
+  assert.equal(schedule?.State,"ENABLED");
+  assert.equal(schedule?.ScheduleExpression,"rate(1 minute)");
+  const endpoint = origin + "/api/jobs/account-mail";
+  assert.equal((await fetch(endpoint,{method:"POST"})).status,404);
+  assert.equal((await resetJobs()).rows[0].status,"queued");
+  const delivery = await fetch(endpoint,{method:"POST",headers:{Authorization:"Bearer "+JSON.parse(schedule.Target.Input).token}});
+  assert.equal(delivery.status,204);
   assert.deepEqual((await resetJobs()).rows,[{id:deferred.id,status:"accepted",attempts:1}]);
   assert.equal(identity.accountLinkRequests,2);
   assert.equal(ses.messages(email,/Reset/).length,1);
@@ -179,6 +184,8 @@ try {
     GOOGLE_CLOUD_PROJECT:authProject,NEANDER_STORAGE_BUCKET:"assent-fixture-bucket",
     STORAGE_EMULATOR_HOST:"http://"+host+":"+storage.port,AWS_ENDPOINT_URL:ses.endpoint.replace("127.0.0.1",host),
     AWS_REGION:"us-east-1",AWS_ACCESS_KEY_ID:"assent-fixture",AWS_SECRET_ACCESS_KEY:"assent-fixture",
+    AWS_SCHEDULER_GROUP:"assent-fixture",AWS_SCHEDULER_EXECUTION_ROLE_ARN:"arn:aws:iam::111111111111:role/assent-fixture",
+    ASSENT_ACCOUNT_MAIL_ARN:"arn:aws:lambda:us-east-1:111111111111:function:assent-account-mail",
     NEANDER_EMAIL_FROM:"assent@sender.example",AWS_SES_CONFIGURATION_SET:"assent-test",
   };
   await startApp(environment);

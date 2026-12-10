@@ -14,7 +14,16 @@ x-neander:
   contract_version: 2
   migration: nextjs-drizzle
   managed_services:
-    web: [auth, storage, email]
+    web: [auth, storage, email, scheduling]
+  functions:
+    account-mail:
+      source: functions/account-mail
+      runtime: nodejs22.x
+      handler: dispatch.handler
+      managed_services: [scheduling]
+      environment:
+        ASSENT_ACCOUNT_MAIL_ORIGIN:
+          binding: public_origin
   ingress:
     service: web
     port: 8080
@@ -43,6 +52,13 @@ x-neander:
       source: generated
       provider: null
       generator: opaque-random
+    - service: web
+      name: ASSENT_ACCOUNT_MAIL_ARN
+      required: true
+      source: provisioned
+      provider: Neander
+      binding: function_arn
+      resource: account-mail
   probes:
     - path: /api/health
       success_status_range: 2xx

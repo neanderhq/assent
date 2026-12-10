@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError, z } from "zod";
+import { ensureAccountMailSchedule } from "@/server/account-mail-schedule";
 import { applyEmailAction, authenticate, endSession, resetEmail, sessionActor, sessionName, sessionSeconds } from "@/server/auth";
 import { appOrigin } from "@/server/config";
 import { AppError, missing } from "@/server/errors";
@@ -32,6 +33,7 @@ async function actorFor(req: NextRequest) {
 }
 
 async function processMail(workspace: string | null, dedupeKey?: string, limit?: number) {
+  if (workspace === null) await ensureAccountMailSchedule();
   await dispatchMail(workspace, dedupeKey, limit).catch(reportMailFailure);
 }
 
