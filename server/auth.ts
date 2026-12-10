@@ -20,7 +20,7 @@ function tenant() {
   return getAuth(firebase).tenantManager().authForTenant(tenantId);
 }
 
-type TokenResponse = {idToken?:string};
+type TokenResponse = {idToken?:string;email?:string;emailVerified?:boolean};
 async function provider(method: string, input: Record<string, unknown>) {
   const {apiKey,tenantId} = publicAuthConfig();
   const emulator = process.env.FIREBASE_AUTH_EMULATOR_HOST;
@@ -157,7 +157,12 @@ export async function resetEmail(email: string, returnTo?: string) {
 
 export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code: string, password?: string) {
   if (mode === "verifyEmail") {
-    await provider("update",{oobCode:code});
+    const identity = await provider("update",{oobCode:code});
+    if (identity.emailVerified && identity.email) {
+      await database().query(`update outbox set verified_recovery=true
+        where workspace_id is null and kind='reset' and recipient=$1
+          and status in ('queued','retry') and expires_at>now()`,[identity.email.toLowerCase()]);
+    }
   } else {
     await provider("resetPassword",{oobCode:code,newPassword:password});
   }

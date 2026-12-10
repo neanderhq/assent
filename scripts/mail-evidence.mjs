@@ -113,9 +113,10 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   const rollover="workspace-mail-rollover@assent.example";
   const workspaceUsage=async()=>(await db.query("select attempts from auth_limits where key='mail-dispatch:workspace'")).rows[0].attempts;
   const beforeRollover=await workspaceUsage();
+  await db.query("update auth_limits set attempts=0 where key=$1",["mail-dispatch:workspace:"+foreign.split("/").at(-1)]);
   // Model a worker finding that another worker already advanced the total counter.
   await db.query("update auth_limits set window_start=date_trunc('minute',now())+interval '1 minute',attempts=0 where key='mail-dispatch:total'");
-  assert.equal((await send(admin,third,"/invites",{email:rollover,role:"employee"})).status(),201);
+  assert.equal((await other("/invites",{email:rollover,role:"employee"})).status(),201);
   await invokeMailSchedule();
   assert.equal((await waitStatus(db,rollover,"queued")).attempts,0);
   assert.equal(await workspaceUsage(),beforeRollover);

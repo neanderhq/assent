@@ -35,15 +35,22 @@ export function ensureAccountMailSchedule() {
   };
   reconciling = (async () => {
     const options = { abortSignal: AbortSignal.timeout(4_000) };
-    const current = await client.send(new GetScheduleCommand({ Name: schedule.Name, GroupName: schedule.GroupName }), options)
+    const lookup = () => client.send(new GetScheduleCommand({ Name: schedule.Name, GroupName: schedule.GroupName }), options)
       .catch(error => { if (error?.name === "ResourceNotFoundException") return null; throw error; });
+    let current = await lookup();
     if (!current) {
-      await client.send(new CreateScheduleCommand(schedule), options)
-        .catch(error => { if (error?.name !== "ConflictException") throw error; });
-    } else if (current.State !== schedule.State || current.ScheduleExpression !== schedule.ScheduleExpression ||
+      try {
+        await client.send(new CreateScheduleCommand(schedule), options);
+      } catch (error) {
+        if ((error as { name?: string }).name !== "ConflictException") throw error;
+        current = await lookup();
+        if (!current) throw error;
+      }
+    }
+    if (current && (current.State !== schedule.State || current.ScheduleExpression !== schedule.ScheduleExpression ||
       current.FlexibleTimeWindow?.Mode !== schedule.FlexibleTimeWindow.Mode ||
       current.Target?.Arn !== schedule.Target.Arn || current.Target?.RoleArn !== schedule.Target.RoleArn ||
-      current.Target?.Input !== schedule.Target.Input || current.Target?.RetryPolicy?.MaximumRetryAttempts !== 0) {
+      current.Target?.Input !== schedule.Target.Input || current.Target?.RetryPolicy?.MaximumRetryAttempts !== 0)) {
       await client.send(new UpdateScheduleCommand(schedule), options);
     }
     reconciledUntil = Date.now() + 60_000;

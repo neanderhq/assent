@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, writeFile, mkdtemp, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -219,10 +219,14 @@ async function verifyCredentialRecovery() {
   assert.equal(ses.messages(verificationRecipient,/Reset/).length,0);
   const pendingVerifyLink=registeredMail.Content.Simple.Body.Text.Data.split(/\s+/).find(part=>part.startsWith(origin));
   const pendingVerifyCode=new URL(pendingVerifyLink).searchParams.get("code");
+  const resetPriorityKey="reset-priority:"+createHash("sha256").update(verificationRecipient).digest("hex");
+  await db.query(`insert into auth_limits(key,window_start,attempts) values ($1,now(),3)
+    on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`,[resetPriorityKey]);
   assert.equal((await fetch(origin+"/api/app/auth/action",{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
     body:JSON.stringify({mode:"verifyEmail",code:pendingVerifyCode}),
   })).status,200);
+  assert.equal((await db.query("select verified_recovery from outbox where id=$1",[pendingRecovery.id])).rows[0].verified_recovery,true);
   await db.query("update auth_limits set attempts=2 where key='mail-dispatch:pending-reset'");
   await db.query("update auth_limits set attempts=0 where key='mail-dispatch:reset'");
   assert.equal((await competingReset()).status,200);
