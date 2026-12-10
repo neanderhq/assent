@@ -60,7 +60,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   const recipientBudget="invite-delivery:"+createHash("sha256").update(shared).digest("hex");
   await db.query("update auth_limits set window_start=now()-interval '16 minutes' where key=$1",[recipientBudget]);
   await db.query("update outbox set next_at=now() where recipient=$1 and status='queued'",[shared]);
-  await db.query("update auth_limits set window_start=now(),attempts=6 where key='mail-dispatch:verify'");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=6 where key='mail-dispatch:verify'");
   await invokeMailSchedule();
   assert.deepEqual(await sharedJobs(),[{status:"accepted",attempts:1},{status:"accepted",attempts:1}]);
   assert.equal(ses.messages(shared,testSubjects).length,2);
@@ -68,7 +68,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   const distinct=["budget-primary@assent.example","budget-secondary@assent.example"];
   const rows=async()=>(await db.query("select status,attempts from outbox where recipient=any($1::text[]) order by status",[distinct])).rows;
   const sent=()=>distinct.reduce((count,address)=>count+ses.messages(address,testSubjects).length,0);
-  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch:total'");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
   const queued=await Promise.all([
     request("/invites",{email:distinct[0],role:"employee"}),
     other("/invites",{email:distinct[1],role:"employee"}),
@@ -76,7 +76,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   assert.deepEqual(queued.map(r=>r.status()),[201,201]);
   assert.deepEqual(await rows(),[{status:"queued",attempts:0},{status:"queued",attempts:0}]);
   assert.equal(sent(),0);
-  await db.query("update auth_limits set window_start=now(),attempts=29 where key='mail-dispatch:total'");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=29 where key='mail-dispatch:total'");
   await Promise.all([request("/mail",{}),other("/mail",{})]);
   assert.deepEqual(await rows(),[{status:"accepted",attempts:1},{status:"queued",attempts:0}]);
   assert.equal(sent(),1);
@@ -91,7 +91,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   const third="/workspaces/"+(await thirdWorkspace.json()).id;
   const isolated=["workspace-cap@assent.example","second-workspace-cap@assent.example","workspace-progress@assent.example"];
   const queuedInvites=[request,other,(action,data)=>send(admin,third,action,data)];
-  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch:total'");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
   for(const [index,address] of isolated.entries()){
     assert.equal((await queuedInvites[index]("/invites",{email:address,role:"employee"})).status(),201);
   }
@@ -99,7 +99,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   await db.query(`insert into auth_limits(key,window_start,attempts)
     select key,now(),12 from unnest($1::text[]) as key
     on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`,[saturatedWorkspaces]);
-  await db.query("update auth_limits set window_start=now(),attempts=12 where key in ('mail-dispatch:total','mail-dispatch:workspace')");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=12 where key in ('mail-dispatch:total','mail-dispatch:workspace')");
   await send(admin,third,"/mail",{});
   assert.equal(ses.messages(isolated[2],testSubjects).length,0);
   await invokeMailSchedule();
@@ -109,6 +109,20 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   assert.equal(ses.messages(isolated[0],testSubjects).length,0);
   assert.equal(ses.messages(isolated[1],testSubjects).length,0);
   assert.equal(ses.messages(isolated[2],testSubjects).length,1);
+
+  const rollover="workspace-mail-rollover@assent.example";
+  const workspaceUsage=async()=>(await db.query("select attempts from auth_limits where key='mail-dispatch:workspace'")).rows[0].attempts;
+  const beforeRollover=await workspaceUsage();
+  // Model a worker finding that another worker already advanced the total counter.
+  await db.query("update auth_limits set window_start=date_trunc('minute',now())+interval '1 minute',attempts=0 where key='mail-dispatch:total'");
+  assert.equal((await send(admin,third,"/invites",{email:rollover,role:"employee"})).status(),201);
+  await invokeMailSchedule();
+  assert.equal((await waitStatus(db,rollover,"queued")).attempts,0);
+  assert.equal(await workspaceUsage(),beforeRollover);
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()) where key='mail-dispatch:total'");
+  await invokeMailSchedule();
+  assert.equal((await waitStatus(db,rollover,"accepted")).attempts,1);
+
   await writeFile("test-results/outbox-assertions.json",JSON.stringify({
     definiteThrottle:"queued retry, frozen payload, single claim across concurrent drains, accepted by fixture",
     uncertain:"dropped socket and stale sending lease become unknown without replay",

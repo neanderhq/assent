@@ -35,6 +35,7 @@ export async function takeBudget(db: pg.PoolClient, key: string, seconds: number
   const expired = aligned
     ? "auth_limits.window_start < excluded.window_start"
     : "auth_limits.window_start <= excluded.window_start - make_interval(secs => $2)";
+  const currentWindow = aligned ? "auth_limits.window_start <= excluded.window_start" : "true";
   const { rowCount } = await db.query(`
     insert into auth_limits (key, window_start, attempts) values ($1, ${start}, 1)
     on conflict (key) do update set
@@ -42,8 +43,7 @@ export async function takeBudget(db: pg.PoolClient, key: string, seconds: number
         then 1 else auth_limits.attempts + 1 end,
       window_start = case when ${expired}
         then excluded.window_start else auth_limits.window_start end
-    where auth_limits.attempts < $3
-      or ${expired}
+    where ${currentWindow} and (auth_limits.attempts < $3 or ${expired})
   `, [key, seconds, max]);
   return rowCount === 1;
 }

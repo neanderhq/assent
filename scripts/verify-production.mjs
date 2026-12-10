@@ -161,7 +161,7 @@ async function verifyCredentialRecovery() {
     body:JSON.stringify({mode:"verifyEmail",code:verificationCode}),
   })).status,200);
 
-  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch:total'");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
   const firstReset = await accountRequest("forgot");
   assert.equal(firstReset.status,200);
   assert.deepEqual(await firstReset.json(),{requested:true});
@@ -172,20 +172,20 @@ async function verifyCredentialRecovery() {
   assert.equal(identity.accountLinkRequests,2);
   assert.equal(ses.messages(email,/Reset/).length,0);
 
-  await db.query("update auth_limits set window_start=now(),attempts=24 where key='mail-dispatch:total'");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=24 where key='mail-dispatch:total'");
   const schedule = ses.accountSchedule;
   assert.equal(schedule?.State,"ENABLED");
   assert.equal(schedule?.ScheduleExpression,"rate(1 minute)");
   assert.equal((await fetch(origin + "/api/jobs/account-mail",{method:"POST"})).status,404);
   assert.equal((await resetJobs()).rows[0].status,"queued");
-  await db.query("update auth_limits set window_start=now(),attempts=6 where key='mail-dispatch:verify'");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=6 where key='mail-dispatch:verify'");
   await invokeMailSchedule();
   await invokeMailSchedule();
   assert.deepEqual((await resetJobs()).rows,[{id:deferred.id,status:"accepted",attempts:1}]);
   assert.equal(identity.accountLinkRequests,2);
   assert.equal(ses.messages(email,/Reset/).length,1);
   assert.equal((await db.query("select attempts from auth_limits where key='mail-dispatch:total'")).rows[0].attempts,25);
-  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch:total'");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
   const verificationRecipient="verification-under-reset-cap@example.test";
   assert.equal((await fetch(origin+"/api/app/auth/signup",{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
@@ -194,14 +194,14 @@ async function verifyCredentialRecovery() {
   assert.equal((await accountRequest("forgot")).status,200);
   const secondReset=async()=>(await resetJobs()).rows.find(row=>row.id!==deferred.id);
   assert.equal((await secondReset()).status,"queued");
-  await db.query("update auth_limits set window_start=now(),attempts=6 where key='mail-dispatch:reset'");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=6 where key='mail-dispatch:reset'");
   await db.query(`insert into auth_limits(key,window_start,attempts)
     values ('mail-dispatch:workspace',date_trunc('minute',now()),18)
     on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`);
   await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key in ('mail-dispatch:total','mail-dispatch:verify')");
   await invokeMailSchedule();
   assert.equal((await secondReset()).status,"queued");
-  await ses.mail(verificationRecipient,/Verify your Assent email address/);
+  const registeredMail=await ses.mail(verificationRecipient,/Verify your Assent email address/);
   await db.query("update auth_limits set attempts=0 where key='mail-dispatch:reset'");
   const competingReset=()=>fetch(origin+"/api/app/auth/forgot",{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
@@ -210,14 +210,24 @@ async function verifyCredentialRecovery() {
   assert.equal((await competingReset()).status,200);
   assert.equal((await secondReset()).status,"accepted");
   assert.equal(ses.messages(verificationRecipient,/Reset/).length,0);
-  const {rows:[pendingRecovery]}=await db.query("select verified_recovery from outbox where kind='reset' and recipient=$1",[verificationRecipient]);
+  const {rows:[pendingRecovery]}=await db.query("select id,verified_recovery from outbox where kind='reset' and recipient=$1",[verificationRecipient]);
   assert.equal(pendingRecovery.verified_recovery,false);
   await db.query(`insert into auth_limits(key,window_start,attempts)
     values ('mail-dispatch:pending-reset',date_trunc('minute',now()),1)
     on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`);
   assert.equal((await competingReset()).status,200);
   assert.equal(ses.messages(verificationRecipient,/Reset/).length,0);
-  await invokeMailSchedule();
+  const pendingVerifyLink=registeredMail.Content.Simple.Body.Text.Data.split(/\s+/).find(part=>part.startsWith(origin));
+  const pendingVerifyCode=new URL(pendingVerifyLink).searchParams.get("code");
+  assert.equal((await fetch(origin+"/api/app/auth/action",{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({mode:"verifyEmail",code:pendingVerifyCode}),
+  })).status,200);
+  await db.query("update auth_limits set attempts=2 where key='mail-dispatch:pending-reset'");
+  await db.query("update auth_limits set attempts=0 where key='mail-dispatch:reset'");
+  assert.equal((await competingReset()).status,200);
+  assert.deepEqual((await db.query("select id,verified_recovery,status from outbox where kind='reset' and recipient=$1",[verificationRecipient])).rows,
+    [{id:pendingRecovery.id,verified_recovery:true,status:"accepted"}]);
   assert.equal(ses.messages(verificationRecipient,/Reset/).length,1);
   await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:workspace','mail-dispatch:reset','mail-dispatch:pending-reset','mail-dispatch:verify')");
 }
@@ -246,7 +256,7 @@ try {
   emulator.on("error",error=>{authError=error;});
   const tenant=await newFixtureTenant("127.0.0.1:"+authPort).catch(error=>{throw authError ?? error;});
   identity=await authFixture(authPort,tenant);
-  ses=await sesFixture(0,{scheduleFailures:2});
+  ses=await sesFixture(0,{scheduleFailures:100});
   const environment={
     NODE_ENV:"production",HOSTNAME:local?"127.0.0.1":"0.0.0.0",PORT:String(port),
     APP_ORIGIN:origin,DATABASE_URL:databaseUrl(host,hostPg),ASSENT_OUTBOX_SECRET:"only for this disposable automated verification",
@@ -262,12 +272,16 @@ try {
     NEANDER_EMAIL_FROM:"assent@sender.example",AWS_SES_CONFIGURATION_SET:"assent-test",
   };
   await startApp(environment);
-  assert.equal(ses.failedScheduleRequests,2);
-  assert.equal(ses.accountSchedule?.State,"ENABLED","the scheduler recovers before account traffic");
+  assert.ok(ses.failedScheduleRequests>=3);
+  assert.equal(ses.accountSchedule,undefined);
   assert.deepEqual(await (await fetch(origin+"/api/health")).json(),{status:"ok"});
   await assertReadiness(503);
   await assertStartupReadiness(origin, 503);
   execFileSync(process.execPath,[".neander/migrate.mjs"],{env:{...process.env,DATABASE_URL:databaseUrl("127.0.0.1",hostPg)},stdio:"inherit"});
+  await assertReadiness(503);
+  ses.allowSchedule();
+  await until(async()=>(await fetch(origin+"/api/ready")).status===200,"The app never confirmed its mail schedule.");
+  assert.equal(ses.accountSchedule?.State,"ENABLED","the scheduler recovers before account traffic");
   await assertReadiness(200);
   await assertStartupReadiness(origin, 200);
   console.log("PASS: built app startup probe returned HTTP 503 before migration and HTTP 200 afterward.");

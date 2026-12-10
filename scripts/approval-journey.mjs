@@ -353,6 +353,8 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     assert.match(await readFile("test-results/approved.csv","utf8"),/"Fieldnote Studio International","USD","5000.00".*"PO-000001"/);
     mark(finance,false,{name:"Approve in Finance, issue one PO and export CSV",start:financeStart});
 
+    // The independent workspace starts in a later verification window.
+    await db.query("update auth_limits set window_start=date_trunc('minute',now())-interval '1 minute' where key='mail-dispatch:verify'");
     await signUp(outsider,people.outsider,origin,ses);
     const foreign=await newWorkspace(outsider,"Cobalt Orchard",people.outsider);
     assert.notEqual(foreign,workspace);

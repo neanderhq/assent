@@ -79,5 +79,6 @@ export async function sesFixture(port=0, { scheduleFailures = 0 } = {}) {
   }
   return {endpoint,received,messages,mail,holdAcknowledgement,get accountSchedule(){return accountSchedule;},
     get failedScheduleRequests(){return failedScheduleRequests;},
+    allowSchedule(){scheduleFailures=0;},
     setMode:(email,mode)=>modes.set(email,mode),close:()=>server.close()};
 }
