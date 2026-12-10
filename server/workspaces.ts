@@ -4,7 +4,7 @@ import type { z } from "zod";
 import { appOrigin } from "./config";
 import { database, transaction } from "./db";
 import { AppError, conflict, missing } from "./errors";
-import { queueMail } from "./mail";
+import { obsoleteMail, queueMail } from "./mail";
 import { renderMail } from "./mail-template";
 import { moneyMinor, type inviteInput, type policyInput, type workspaceInput } from "./validation";
 
@@ -137,6 +137,7 @@ export async function revokeInvite(id: string, actor: Actor, invite: string) {
     requireRole(member, "admin");
     const result = await db.query("update invites set revoked_at=now() where id=$1 and workspace_id=$2 and accepted_at is null and revoked_at is null", [invite,workspace.id]);
     if (!result.rowCount) throw missing();
+    await obsoleteMail(db, workspace.id, "invite", invite);
     return {revoked:true};
   });
 }
