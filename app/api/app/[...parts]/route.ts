@@ -167,11 +167,7 @@ export async function POST(req: NextRequest, context: Context) {
     }
     if (page === "invites") {
       if (item && action === "revoke" && !part) return result(await revokeInvite(id,actor,identifier.parse(item)));
-      if (!item) {
-        const saved = await sendInvite(id,actor,inviteInput.parse(await jsonBody(req)));
-        await processMail(id, "invite:" + saved.id);
-        return result(saved,201);
-      }
+      if (!item) return result(await sendInvite(id,actor,inviteInput.parse(await jsonBody(req))),201);
     }
     if (page === "requests") {
       if (!item) {

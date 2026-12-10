@@ -23,6 +23,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   for(const [recipient,mode,expected] of [[throttle,"throttle","retry"],[uncertain,"drop","unknown"],[refused,"reject","failed"]]){
     ses.setMode(recipient,mode);
     assert.equal((await request("/invites",{email:recipient,role:"employee"})).status(),201);
+    await invokeMailSchedule();
     const job=await waitStatus(db,recipient,expected);
     assert.equal(job.attempts,1);
     assert.equal(!!job.payload,expected==="retry");
@@ -33,6 +34,8 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   await db.query("update outbox set next_at=now() where recipient=$1",[throttle]);
   const responses=await Promise.all([request("/mail",{}),request("/mail",{}),request("/mail",{})]);
   assert.deepEqual(responses.map(r=>r.status()),[202,202,202]);
+  assert.equal(ses.messages(throttle,testSubjects).length,1);
+  await invokeMailSchedule();
   assert.equal((await waitStatus(db,throttle,"accepted")).attempts,2);
   const second=await ses.mail(throttle,testSubjects,1);
   assert.deepEqual(first,second);
@@ -41,7 +44,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   assert.equal(ses.messages(throttle,testSubjects).length,2);
   const stale="stale@assent.example";
   await db.query("insert into outbox (id,workspace_id,kind,dedupe_key,recipient,expires_at,status,attempts,touched_at) values(gen_random_uuid(),$1,'invite','test-stale',$2,now()+interval '2 hours','sending',1,now()-interval '5 minutes')",[workspace.split("/").at(-1),stale]);
-  await request("/mail",{});
+  await invokeMailSchedule();
   assert.equal((await waitStatus(db,stale,"unknown")).attempts,1);
   assert.equal(ses.messages(stale,testSubjects).length,0);
 
@@ -55,28 +58,30 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   const sharedJobs=async()=>(await db.query(
     "select status,attempts from outbox where recipient=$1 order by status",[shared],
   )).rows;
+  await Promise.all([request("/mail",{}),other("/mail",{})]);
+  assert.deepEqual(await sharedJobs(),[{status:"queued",attempts:0},{status:"queued",attempts:0}]);
+  assert.equal(ses.messages(shared,testSubjects).length,0);
+  await invokeMailSchedule();
   assert.deepEqual(await sharedJobs(),[{status:"accepted",attempts:1},{status:"queued",attempts:0}]);
   assert.equal(ses.messages(shared,testSubjects).length,1);
-  async function visibleMail(actor,space,recipient) {
+  async function visibleInvitation(actor,space,recipient) {
     const response=await actor.request.get("/api/app"+space+"/settings");
     assert.equal(response.status(),200);
-    const jobs=(await response.json()).mail.filter(job=>job.recipient===recipient);
-    assert.equal(jobs.length,1);
-    const {id,...status}=jobs[0];
+    const settings=await response.json();
+    assert.ok(settings.mail.every(job=>job.recipient!==recipient));
+    const invites=settings.invites.filter(invite=>invite.email===recipient);
+    assert.equal(invites.length,1);
+    const {id,expires_at,...status}=invites[0];
     assert.ok(id);
+    assert.ok(Date.parse(expires_at)>Date.now());
     return status;
   }
-  const sharedMail=await Promise.all([visibleMail(admin,workspace,shared),visibleMail(outsider,foreign,shared)]);
-  assert.deepEqual(sharedMail.map(job=>job.status).sort(),["accepted","queued"]);
-  const deferredIndex=sharedMail.findIndex(job=>job.status==="queued");
-  const withNoOtherInvite="settings-pending@assent.example";
-  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
-  const [deferredActor,deferredWorkspace,invite]=deferredIndex===0 ? [admin,workspace,request] : [outsider,foreign,other];
-  assert.equal((await invite("/invites",{email:withNoOtherInvite,role:"employee"})).status(),201);
-  const undispatched=await visibleMail(deferredActor,deferredWorkspace,withNoOtherInvite);
-  assert.deepEqual(undispatched,{...sharedMail[deferredIndex],recipient:withNoOtherInvite});
-  assert.deepEqual(Object.keys(undispatched).sort(),["attempts","kind","last_error","recipient","status"]);
-  await db.query("update auth_limits set attempts=0 where key='mail-dispatch:total'");
+  const independentInvite="independent-visibility@assent.example";
+  const lifecycle={email:shared,role:"employee",accepted_at:null,revoked_at:null};
+  assert.equal((await other("/invites",{email:independentInvite,role:"employee"})).status(),201);
+  assert.deepEqual(await visibleInvitation(admin,workspace,shared),lifecycle);
+  assert.deepEqual(await visibleInvitation(outsider,foreign,shared),lifecycle);
+  assert.deepEqual(await visibleInvitation(outsider,foreign,independentInvite),{...lifecycle,email:independentInvite});
   const recipientBudget="invite-delivery:"+createHash("sha256").update(shared).digest("hex");
   await db.query("update auth_limits set window_start=now()-interval '16 minutes' where key=$1",[recipientBudget]);
   await db.query("update outbox set next_at=now() where recipient=$1 and status='queued'",[shared]);
@@ -97,11 +102,11 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   assert.deepEqual(await rows(),[{status:"queued",attempts:0},{status:"queued",attempts:0}]);
   assert.equal(sent(),0);
   await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=29 where key='mail-dispatch:total'");
-  await Promise.all([request("/mail",{}),other("/mail",{})]);
+  await invokeMailSchedule();
   assert.deepEqual(await rows(),[{status:"accepted",attempts:1},{status:"queued",attempts:0}]);
   assert.equal(sent(),1);
   await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key='mail-dispatch:total'");
-  await Promise.all([request("/mail",{}),other("/mail",{})]);
+  await invokeMailSchedule();
   assert.deepEqual(await rows(),[{status:"accepted",attempts:1},{status:"accepted",attempts:1}]);
   assert.equal(sent(),2);
   const thirdWorkspace=await admin.request.post("/api/app/workspaces",{

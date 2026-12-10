@@ -103,15 +103,17 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
   if (!sender || !configuration || !region) return;
   const ses = new SESv2Client({ region, maxAttempts: 1 });
   const scope = [workspace ?? null, workspace === undefined];
+  // Workspace requests must not wait on the recipient cooldown shared across workspaces.
+  const scopedMail = scheduled ? deliveryScope : `${deliveryScope} and kind<>'invite'`;
   try {
     await db.query(
       `update outbox set status='unknown', payload=null, last_error='Send acknowledgement unavailable'
-       where status='sending' and touched_at < now()-interval '3 minutes' and ${deliveryScope}`,
+       where status='sending' and touched_at < now()-interval '3 minutes' and ${scopedMail}`,
       scope,
     );
     await db.query(
       `update outbox job set status='obsolete', payload=null where status in ('queued','retry')
-       and ${deliveryScope} and (expires_at<=now() or not (${eligibleMail}))`,
+       and ${scopedMail} and (expires_at<=now() or not (${eligibleMail}))`,
       scope,
     );
     const limitedKinds = new Set<MailBudget>();
@@ -120,7 +122,7 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
     for (let count = 0; count < limit && Date.now() < deadline; count++) {
       const job = await transaction(async (claim) => {
         const { rows: [candidate] } = await claim.query<Pick<MailJob, "id" | "recipient" | "kind" | "attempts" | "workspace_id"> & {budget:MailBudget}>(
-          `select id, kind, recipient, attempts, workspace_id, (${deliveryBudget}) as budget from outbox job where ${deliveryScope} and status in ('queued','retry')
+          `select id, kind, recipient, attempts, workspace_id, (${deliveryBudget}) as budget from outbox job where ${scopedMail} and status in ('queued','retry')
              and next_at<=now() and expires_at>now() and ($3::text is null or dedupe_key=$3)
              and not ((${deliveryBudget})=any($4::text[]))
              and (workspace_id is null or not (workspace_id=any($5::uuid[]))) and ${eligibleMail}

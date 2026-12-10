@@ -75,7 +75,7 @@ export async function settings(id: string, actor: Actor) {
     readWorkspace(id),
     database().query<Member>("select id,email,name,role,active from members where workspace_id=$1 order by active desc,name", [id]),
     database().query("select id,email,role,expires_at,accepted_at,revoked_at from invites where workspace_id=$1 order by created_at desc limit 100", [id]),
-    database().query("select id,kind,recipient,status,attempts,last_error from outbox where workspace_id=$1 order by created_at desc limit 75", [id]),
+    database().query("select id,kind,recipient,status,attempts,last_error from outbox where workspace_id=$1 and kind<>'invite' order by created_at desc limit 75", [id]),
   ]);
   return { workspace, members: members.rows, invites: invites.rows, mail: mail.rows };
 }

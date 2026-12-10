@@ -292,7 +292,7 @@ try {
   assert.equal((await fetch(origin+"/api/missing")).status,404);
   await verifyCredentialRecovery();
   browser=await chromium.launch({headless:true});
-  const {payloads,workspace:space,admin,foreign,outsider,recordings}=await approvalJourney({browser,origin,ses,db,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
+  const {payloads,workspace:space,admin,foreign,outsider,recordings}=await approvalJourney({browser,origin,ses,db,invokeMailSchedule,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
     await stopApp();
     await db.end();
     docker("stop","--time","5",postgres);
