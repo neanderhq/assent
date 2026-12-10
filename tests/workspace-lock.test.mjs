@@ -353,7 +353,7 @@ test("a revocation after mail cleanup makes the pending job obsolete before clai
       if (sql.startsWith("select * from workspaces")) return { rows: [{ id: workspace }] };
       if (sql.startsWith("select id,email,name,role,active")) return { rows: [member] };
       if (sql.startsWith("update invites set revoked_at")) return { rowCount: 1 };
-      if (sql.startsWith("select id, kind, recipient, attempts, workspace_id,")) {
+      if (sql.startsWith("select id, kind, recipient, workspace_id,")) {
         assert.equal(cleanedUp, true);
         assert.deepEqual(await revokeInvite(workspace, admin, invite), { revoked: true });
         assert.match(sql, /from outbox job[\s\S]*status in \('queued','retry'\)/);
@@ -371,7 +371,7 @@ test("a revocation after mail cleanup makes the pending job obsolete before clai
   }));
   t.mock.method(pg.Pool.prototype, "query", async (sql) => {
     if (sql.startsWith("select id,email,name,role,active")) return { rows: [member] };
-    if (sql.startsWith("update outbox set status='unknown'")) return {};
+    if (sql.startsWith("update outbox set status='unknown'")) return { rows: [] };
     if (sql.startsWith("update outbox job set status='obsolete'")) {
       assert.equal(job.status, "retry");
       cleanedUp = true;
@@ -380,7 +380,7 @@ test("a revocation after mail cleanup makes the pending job obsolete before clai
     assert.fail("Unexpected mail query: " + sql);
   });
 
-  await dispatchMail(workspace);
+  await dispatchMail(undefined, undefined, 12, true);
   assert.equal(claimChecked, true);
   assert.equal(send.mock.callCount(), 0);
 });
@@ -405,7 +405,7 @@ function mockMailClaims(t, jobs, eligible) {
       release() { if (selected) locked.delete(selected.id); },
       async query(sql, parameters) {
         if (sql === "begin" || sql === "commit" || sql === "rollback") return {};
-        if (sql.startsWith("select id, kind, recipient, attempts, workspace_id,")) {
+        if (sql.startsWith("select id, kind, recipient, workspace_id,")) {
           assert.match(sql, /for update skip locked/);
           const allowed = eligible(sql);
           selected = jobs.find((job) => !locked.has(job.id) && ["queued", "retry"].includes(job.status) && allowed(job));
@@ -421,11 +421,11 @@ function mockMailClaims(t, jobs, eligible) {
             return { rowCount: 1 };
           }
           if (parameters[0].startsWith("mail-dispatch:workspace:")) {
-            assert.deepEqual(parameters,["mail-dispatch:workspace:"+workspace,60,8]);
+            assert.deepEqual(parameters,["mail-dispatch:workspace:"+workspace,60,selected.kind === "invite" ? 12 : 8]);
             return { rowCount: 1 };
           }
           if (parameters[0] === "mail-dispatch:workspace") {
-            assert.deepEqual(parameters,["mail-dispatch:workspace",60,12]);
+            assert.deepEqual(parameters,["mail-dispatch:workspace",60,selected.kind === "invite" ? 18 : 12]);
             return { rowCount: 1 };
           }
           assert.deepEqual(parameters, ["mail-dispatch:total", 60, 30]);
@@ -462,7 +462,7 @@ test("concurrent drains skip newly accepted invitations and a later drain clears
     return (job) => !acceptedInvites.has(job.relatedId);
   });
   t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
-    if (sql.startsWith("update outbox set status='unknown'")) return {};
+    if (sql.startsWith("update outbox set status='unknown'")) return { rows: [] };
     if (sql.startsWith("update outbox job set status='obsolete'")) {
       assert.match(sql, /set status='obsolete', payload=null where status in \('queued','retry'\)/);
       assert.match(sql, /expires_at<=now\(\) or not \(/);
@@ -489,7 +489,7 @@ test("concurrent drains skip newly accepted invitations and a later drain clears
     return {};
   });
 
-  await Promise.all([dispatchMail(workspace, undefined, 1), dispatchMail(workspace, undefined, 1)]);
+  await Promise.all([dispatchMail(undefined, undefined, 1, true), dispatchMail(undefined, undefined, 1, true)]);
 
   assert.equal(claims, 2);
   assert.deepEqual(jobs.map(({ status, attempts }) => [status, attempts]), [["queued", 0], ["retry", 0], ["accepted", 1]]);
@@ -498,7 +498,7 @@ test("concurrent drains skip newly accepted invitations and a later drain clears
   assert.ok(queued.payload?.body);
   assert.ok(retry.payload?.body);
 
-  await dispatchMail(workspace, undefined, 1);
+  await dispatchMail(undefined, undefined, 1, true);
 
   assert.equal(cleanups, 3);
   assert.deepEqual([queued, retry].map(({ status, attempts, payload }) => [status, attempts, payload]), [
@@ -543,7 +543,7 @@ test("review mail that becomes ineligible after cleanup is skipped at claim and 
     return eligible;
   });
   t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
-    if (sql.startsWith("update outbox set status='unknown'")) return {};
+    if (sql.startsWith("update outbox set status='unknown'")) return { rows: [] };
     const statement = sql.replace(/\s+/g, " ");
     if (sql.startsWith("update outbox job set status='obsolete'")) {
       assert.match(statement, /set status='obsolete', payload=null where status in \('queued','retry'\)/);

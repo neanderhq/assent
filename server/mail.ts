@@ -74,7 +74,7 @@ const eligibleMail = `
   ))`;
 
 type MailJob = {
-  id: string; kind: MailKind; recipient: string; payload: Encrypted; attempts: number; workspace_id: string|null;
+  id: string; kind: MailKind; recipient: string; payload: Encrypted; attempts: number; workspace_id: string|null; related_id: string|null;
 };
 
 function messageText(error: unknown) {
@@ -89,8 +89,9 @@ const diagnosticErrors = new Set([
   "MessageRejected", "ThrottlingException", "TimeoutError", "AbortError",
 ]);
 
-function reportOutcome(kind: MailKind, status: string, reason?: string) {
-  console.info("Assent SES outcome:", kind, status, reason ?? "");
+function reportOutcome(job: Pick<MailJob, "kind" | "related_id">, status: string, reason?: string) {
+  const invite = job.kind === "invite" && job.related_id ? { invitationId: job.related_id } : {};
+  console.info("Assent SES outcome:", JSON.stringify({ kind: job.kind, status, reason, ...invite }));
 }
 
 // Null targets account mail. An omitted workspace targets due mail across workspaces.
@@ -106,11 +107,12 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
   // Workspace requests must not wait on the recipient cooldown shared across workspaces.
   const scopedMail = scheduled ? deliveryScope : `${deliveryScope} and kind<>'invite'`;
   try {
-    await db.query(
+    const { rows: interrupted } = await db.query<Pick<MailJob, "kind" | "related_id">>(
       `update outbox set status='unknown', payload=null, last_error='Send acknowledgement unavailable'
-       where status='sending' and touched_at < now()-interval '3 minutes' and ${scopedMail}`,
+       where status='sending' and touched_at < now()-interval '3 minutes' and ${scopedMail} returning kind,related_id`,
       scope,
     );
+    for (const job of interrupted) reportOutcome(job, "unknown", "send_interrupted");
     await db.query(
       `update outbox job set status='obsolete', payload=null where status in ('queued','retry')
        and ${scopedMail} and (expires_at<=now() or not (${eligibleMail}))`,
@@ -121,8 +123,8 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
     const servedWorkspaces = new Set<string>();
     for (let count = 0; count < limit && Date.now() < deadline; count++) {
       const job = await transaction(async (claim) => {
-        const { rows: [candidate] } = await claim.query<Pick<MailJob, "id" | "recipient" | "kind" | "attempts" | "workspace_id"> & {budget:MailBudget}>(
-          `select id, kind, recipient, attempts, workspace_id, (${deliveryBudget}) as budget from outbox job where ${scopedMail} and status in ('queued','retry')
+        const { rows: [candidate] } = await claim.query<Pick<MailJob, "id" | "recipient" | "kind" | "workspace_id"> & {budget:MailBudget}>(
+          `select id, kind, recipient, workspace_id, (${deliveryBudget}) as budget from outbox job where ${scopedMail} and status in ('queued','retry')
              and next_at<=now() and expires_at>now() and ($3::text is null or dedupe_key=$3)
              and not ((${deliveryBudget})=any($4::text[]))
              and (workspace_id is null or not (workspace_id=any($5::uuid[]))) and ${eligibleMail}
@@ -131,7 +133,7 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
         );
         if (!candidate) return;
         await claim.query("savepoint dispatch_budget");
-        if (candidate.kind === "invite" && candidate.attempts === 0) {
+        if (candidate.kind === "invite") {
           const recipient = "invite-delivery:" + createHash("sha256").update(candidate.recipient.toLowerCase()).digest("hex");
           if (!await takeBudget(claim,recipient,recipientWindow,1)) {
             await claim.query(
@@ -157,7 +159,7 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
           return;
         }
         const { rows: [job] } = await claim.query<MailJob>(
-          "update outbox set status='sending', attempts=attempts+1, touched_at=clock_timestamp() where id=$1 returning id,kind,recipient,payload,attempts,workspace_id",
+          "update outbox set status='sending', attempts=attempts+1, touched_at=clock_timestamp() where id=$1 returning id,kind,recipient,payload,attempts,workspace_id,related_id",
           [candidate.id],
         );
         return job;
@@ -179,7 +181,7 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
         content = decrypt(job.id, job.payload);
       } catch {
         await db.query("update outbox set status='failed',payload=null,last_error='Stored message unavailable' where id=$1 and status='sending'", [job.id]);
-        reportOutcome(job.kind, "failed", "stored_message_unavailable");
+        reportOutcome(job, "failed", "stored_message_unavailable");
         continue;
       }
       let messageId: string | undefined;
@@ -201,7 +203,7 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
           "update outbox set status=$2,last_error=$3,touched_at=now(),next_at=now()+make_interval(secs => $4),payload=case when $2='retry' then payload end where id=$1 and status='sending'",
           [job.id,status,code,60 * 2 ** (job.attempts - 1)],
         );
-        reportOutcome(job.kind, status, diagnosticErrors.has(code) ? code : "provider_error");
+        reportOutcome(job, status, diagnosticErrors.has(code) ? code : "provider_error");
         continue;
       }
       const status = messageId ? "accepted" : "unknown";
@@ -209,7 +211,7 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
         "update outbox set status=$2, message_id=$3, payload=null, touched_at=now(), last_error=$4 where id=$1 and status='sending'",
         [job.id,status,messageId ?? null,messageId ? null : "No SES message ID in response"],
       );
-      reportOutcome(job.kind, status, messageId ? undefined : "missing_acknowledgement");
+      reportOutcome(job, status, messageId ? undefined : "missing_acknowledgement");
     }
   } finally {
     ses.destroy();

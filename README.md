@@ -19,7 +19,7 @@ Verification and reset mail require the managed account-link URL. Assent authent
 
 The capability probe at `/api/ready` returns 503 until PostgreSQL can answer a query against the required Drizzle migration and application tables. The separate `/api/health` endpoint reports process liveness. The root probe checks the app entry at `/`.
 
-The [Drizzle migration](drizzle/0000_assent.sql) defines workspaces, memberships, approvals by revision, purchase orders, sessions and the delivery outbox. Provider acceptance means SES accepted the message for delivery. A known throttling response may be retried with the same payload. An uncertain acknowledgement is recorded for inspection in the workspace’s **Email activity**.
+The [Drizzle migration](drizzle/0000_assent.sql) defines workspaces, memberships, approvals by revision, purchase orders, sessions and the delivery outbox. Provider acceptance means SES accepted the message for delivery. A known throttling response may be retried with the same payload. Workspace admins can inspect review notifications in **Email activity** and invitation lifecycle in **People and invitations**. Operators with access to the deployment logs can look up rejected or uncertain invitation delivery by invitation ID in the `Assent SES outcome` entries.
 
 The mail scheduler registers at startup and checks once a minute for queued account and workspace messages. Verification mail has its own cap, with capacity held for password resets and workspace mail. Deferred invitations stay queued while their links remain valid.
 

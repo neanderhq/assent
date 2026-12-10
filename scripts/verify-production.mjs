@@ -305,7 +305,15 @@ try {
   }});
   assert.deepEqual(identity.generatedActions,new Set(["VERIFY_EMAIL","PASSWORD_RESET"]));
   // The journey receives the original pool and completes its query assertions before restart.
-  await exerciseQueue({db,workspace:space,admin,foreign,outsider,ses,origin,invokeMailSchedule});
+  const operatorOutcomes=await exerciseQueue({db,workspace:space,admin,foreign,outsider,ses,origin,invokeMailSchedule});
+  if(appContainer){
+    const events=docker("logs",appContainer).split("\n").filter(line=>line.startsWith("Assent SES outcome: "));
+    for(const {id,status,recipient} of operatorOutcomes){
+      const match=events.filter(line=>line.includes(`"invitationId":"${id}"`)&&line.includes(`"status":"${status}"`));
+      assert.equal(match.length,1,`Operator logs must include one ${status} outcome for the invitation`);
+      assert.ok(events.every(event=>!event.includes(recipient)));
+    }
+  }
   await captureMail(browser,payloads,origin);
   for(const {label,context} of recordings){
     const video=context.pages()[0]?.video();

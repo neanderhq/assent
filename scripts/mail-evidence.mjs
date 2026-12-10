@@ -20,9 +20,13 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   const throttle="throttle@assent.example";
   const uncertain="uncertain@assent.example";
   const refused="refused@assent.example";
+  const operatorOutcomes=[];
   for(const [recipient,mode,expected] of [[throttle,"throttle","retry"],[uncertain,"drop","unknown"],[refused,"reject","failed"]]){
     ses.setMode(recipient,mode);
-    assert.equal((await request("/invites",{email:recipient,role:"employee"})).status(),201);
+    const created=await request("/invites",{email:recipient,role:"employee"});
+    assert.equal(created.status(),201);
+    const {id}=await created.json();
+    if(expected!=="retry")operatorOutcomes.push({id,status:expected,recipient});
     await invokeMailSchedule();
     const job=await waitStatus(db,recipient,expected);
     assert.equal(job.attempts,1);
@@ -31,17 +35,33 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   }
   const first=await ses.mail(throttle,testSubjects);
   ses.setMode(throttle,"success");
-  await db.query("update outbox set next_at=now() where recipient=$1",[throttle]);
+  const originalRetry=async()=>{
+    const {rows:[job]}=await db.query("select status,attempts from outbox where workspace_id=$1 and recipient=$2",[workspace.split("/").at(-1),throttle]);
+    return job;
+  };
+  const throttleBudget="invite-delivery:"+createHash("sha256").update(throttle).digest("hex");
+  const expireThrottleBudget=()=>db.query("update auth_limits set window_start=now()-interval '16 minutes' where key=$1",[throttleBudget]);
+  await expireThrottleBudget();
+  await db.query("update outbox set next_at=now()+interval '1 hour' where recipient=$1 and status='retry'",[throttle]);
+  assert.equal((await other("/invites",{email:throttle,role:"employee"})).status(),201);
+  await invokeMailSchedule();
+  assert.equal(ses.messages(throttle,testSubjects).length,2);
+  await db.query("update outbox set next_at=now() where recipient=$1 and status='retry'",[throttle]);
   const responses=await Promise.all([request("/mail",{}),request("/mail",{}),request("/mail",{})]);
   assert.deepEqual(responses.map(r=>r.status()),[202,202,202]);
-  assert.equal(ses.messages(throttle,testSubjects).length,1);
+  assert.equal(ses.messages(throttle,testSubjects).length,2);
   await invokeMailSchedule();
-  assert.equal((await waitStatus(db,throttle,"accepted")).attempts,2);
-  const second=await ses.mail(throttle,testSubjects,1);
+  assert.deepEqual(await originalRetry(),{status:"retry",attempts:1});
+  assert.equal(ses.messages(throttle,testSubjects).length,2);
+  await expireThrottleBudget();
+  await db.query("update outbox set next_at=now() where recipient=$1 and status='retry'",[throttle]);
+  await invokeMailSchedule();
+  assert.deepEqual(await originalRetry(),{status:"accepted",attempts:2});
+  const second=await ses.mail(throttle,testSubjects,2);
   assert.deepEqual(first,second);
   assert.equal(ses.messages(uncertain,testSubjects).length,1);
   assert.equal(ses.messages(refused,testSubjects).length,1);
-  assert.equal(ses.messages(throttle,testSubjects).length,2);
+  assert.equal(ses.messages(throttle,testSubjects).length,3);
   const stale="stale@assent.example";
   await db.query("insert into outbox (id,workspace_id,kind,dedupe_key,recipient,expires_at,status,attempts,touched_at) values(gen_random_uuid(),$1,'invite','test-stale',$2,now()+interval '2 hours','sending',1,now()-interval '5 minutes')",[workspace.split("/").at(-1),stale]);
   await invokeMailSchedule();
@@ -150,11 +170,12 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   assert.equal((await waitStatus(db,rollover,"accepted")).attempts,1);
 
   await writeFile("test-results/outbox-assertions.json",JSON.stringify({
-    definiteThrottle:"queued retry, frozen payload, single claim across concurrent drains, accepted by fixture",
+    definiteThrottle:"queued retry waits for the shared recipient cooldown, then submits the original payload",
     uncertain:"dropped socket and stale sending lease become unknown without replay",
     definiteReject:"provider error preserved and terminal",
     fixture:"SES v2 protocol fixture. No live delivery measured.",
   },null,2));
+  return operatorOutcomes;
 }
 
 export async function captureMail(browser,payloads,origin) {
