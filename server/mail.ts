@@ -6,6 +6,8 @@ import type { MailContent, MailKind } from "./mail-template";
 
 type Encrypted = {iv: string; body: string; tag: string};
 const base64 = (data: Uint8Array) => Buffer.from(data).toString("base64url");
+const totalDeliveriesPerMinute = 30;
+const workspaceDeliveriesPerMinute = 24;
 
 function key() {
   const secret = process.env.ASSENT_OUTBOX_SECRET;
@@ -104,7 +106,8 @@ export async function dispatchMail(workspace: string | null, dedupeKey?: string,
            order by next_at for update skip locked limit 1`,
           [workspace,dedupeKey ?? null],
         );
-        if (!candidate || !await takeBudget(claim, "mail-dispatch", 60, 30)) return;
+        const maxDeliveries = workspace === null ? totalDeliveriesPerMinute : workspaceDeliveriesPerMinute;
+        if (!candidate || !await takeBudget(claim, "mail-dispatch", 60, maxDeliveries)) return;
         const { rows: [job] } = await claim.query<MailJob>(
           "update outbox set status='sending', attempts=attempts+1, touched_at=clock_timestamp() where id=$1 returning id,kind,recipient,payload,attempts",
           [candidate.id],

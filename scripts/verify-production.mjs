@@ -15,6 +15,7 @@ import { captureMail,exerciseQueue } from "./mail-evidence.mjs";
 import { storageFixture } from "./gcs-fixture.mjs";
 import { finishUI, inspectUI } from "./ui-evidence.mjs";
 import { sesFixture } from "./ses-fixture.mjs";
+import { handler as runAccountMailSchedule } from "../functions/account-mail/dispatch.mjs";
 
 const fixture="assent-ci-"+randomUUID().slice(0,8);
 const docker=(...args)=>execFileSync("docker",args,{stdio:["ignore","pipe","pipe"]}).toString().trim();
@@ -135,18 +136,38 @@ async function verifyCredentialRecovery() {
   assert.equal(identity.accountLinkRequests,2);
   assert.equal(ses.messages(email,/Reset/).length,0);
 
-  await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key='mail-dispatch'");
+  await db.query("update auth_limits set window_start=now(),attempts=24 where key='mail-dispatch'");
   const schedule = ses.accountSchedule;
   assert.equal(schedule?.State,"ENABLED");
   assert.equal(schedule?.ScheduleExpression,"rate(1 minute)");
   const endpoint = origin + "/api/jobs/account-mail";
   assert.equal((await fetch(endpoint,{method:"POST"})).status,404);
   assert.equal((await resetJobs()).rows[0].status,"queued");
-  const delivery = await fetch(endpoint,{method:"POST",headers:{Authorization:"Bearer "+JSON.parse(schedule.Target.Input).token}});
-  assert.equal(delivery.status,204);
+  const publicOrigin = "https://assent-fixture.example.test";
+  const previousOrigin = process.env.ASSENT_ACCOUNT_MAIL_ORIGIN;
+  const fetchApp = globalThis.fetch;
+  process.env.ASSENT_ACCOUNT_MAIL_ORIGIN = publicOrigin;
+  globalThis.fetch = (url, options) => {
+    assert.equal(url.href, publicOrigin + "/api/jobs/account-mail");
+    return fetchApp(endpoint, options).then(response => {
+      assert.equal(response.status,204);
+      return response;
+    });
+  };
+  try {
+    const invocation = JSON.parse(schedule.Target.Input);
+    await runAccountMailSchedule(invocation);
+    await runAccountMailSchedule(invocation);
+  } finally {
+    globalThis.fetch = fetchApp;
+    if (previousOrigin === undefined) delete process.env.ASSENT_ACCOUNT_MAIL_ORIGIN;
+    else process.env.ASSENT_ACCOUNT_MAIL_ORIGIN = previousOrigin;
+  }
   assert.deepEqual((await resetJobs()).rows,[{id:deferred.id,status:"accepted",attempts:1}]);
   assert.equal(identity.accountLinkRequests,2);
   assert.equal(ses.messages(email,/Reset/).length,1);
+  assert.equal((await db.query("select attempts from auth_limits where key='mail-dispatch'")).rows[0].attempts,25);
+  await db.query("update auth_limits set attempts=$1 where key='mail-dispatch'",[ses.received.length]);
 }
 
 try {

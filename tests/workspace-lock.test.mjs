@@ -415,7 +415,7 @@ function mockMailClaims(t, jobs, eligible) {
         }
         if (sql.includes("insert into auth_limits")) {
           assert.ok(selected, "Only a selected delivery consumes dispatch budget");
-          assert.deepEqual(parameters, ["mail-dispatch", 60, 30]);
+          assert.deepEqual(parameters, ["mail-dispatch", 60, 24]);
           return { rowCount: 1 };
         }
         assert.match(sql, /^update outbox set status='sending'/);

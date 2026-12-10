@@ -63,7 +63,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   assert.deepEqual(queued.map(r=>r.status()),[201,201]);
   assert.deepEqual(await rows(),[{status:"queued",attempts:0},{status:"queued",attempts:0}]);
   assert.equal(sent(),0);
-  await db.query("update auth_limits set window_start=now(),attempts=29 where key='mail-dispatch'");
+  await db.query("update auth_limits set window_start=now(),attempts=23 where key='mail-dispatch'");
   await Promise.all([request("/mail",{}),other("/mail",{})]);
   assert.deepEqual(await rows(),[{status:"accepted",attempts:1},{status:"queued",attempts:0}]);
   assert.equal(sent(),1);
