@@ -428,7 +428,7 @@ function mockMailClaims(t, jobs, eligible) {
             assert.deepEqual(parameters,["mail-dispatch:non-reset",60,18]);
             return { rowCount: 1 };
           }
-          assert.deepEqual(parameters, ["mail-dispatch", 60, 30]);
+          assert.deepEqual(parameters, ["mail-dispatch:total", 60, 30]);
           return { rowCount: 1 };
         }
         assert.match(sql, /^update outbox set status='sending'/);

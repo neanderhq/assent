@@ -148,11 +148,11 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
           return {limitedKind:null,limitedWorkspace:workspace_id};
         }
         const nonResetBudget = scheduled && workspace_id ? deliveriesWithoutRecoveryReserve : immediateNonResetLimit;
-        if (kind !== "reset" && !await takeBudget(claim,"mail-dispatch:non-reset",60,nonResetBudget)) {
+        if (kind !== "reset" && !await takeBudget(claim,"mail-dispatch:non-reset",60,nonResetBudget,true)) {
           await claim.query("rollback to savepoint dispatch_budget");
           return;
         }
-        if (!await takeBudget(claim,"mail-dispatch",60,totalDeliveriesPerMinute)) {
+        if (!await takeBudget(claim,"mail-dispatch:total",60,totalDeliveriesPerMinute,true)) {
           await claim.query("rollback to savepoint dispatch_budget");
           return;
         }

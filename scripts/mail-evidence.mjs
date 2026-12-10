@@ -15,7 +15,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   const send=(actor,space,action,data)=>actor.request.post("/api/app"+space+action,{headers:{Origin:origin},data});
   const request=(action,data)=>send(admin,workspace,action,data);
   const other=(action,data)=>send(outsider,foreign,action,data);
-  await db.query("delete from auth_limits where key='mail-dispatch' or key like 'mail-dispatch:%'");
+  await db.query("delete from auth_limits where key='mail-dispatch:total' or key like 'mail-dispatch:%'");
   const testSubjects=/You’re invited to/;
   const throttle="throttle@assent.example";
   const uncertain="uncertain@assent.example";
@@ -68,7 +68,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   const distinct=["budget-primary@assent.example","budget-secondary@assent.example"];
   const rows=async()=>(await db.query("select status,attempts from outbox where recipient=any($1::text[]) order by status",[distinct])).rows;
   const sent=()=>distinct.reduce((count,address)=>count+ses.messages(address,testSubjects).length,0);
-  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch'");
+  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch:total'");
   const queued=await Promise.all([
     request("/invites",{email:distinct[0],role:"employee"}),
     other("/invites",{email:distinct[1],role:"employee"}),
@@ -76,11 +76,11 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   assert.deepEqual(queued.map(r=>r.status()),[201,201]);
   assert.deepEqual(await rows(),[{status:"queued",attempts:0},{status:"queued",attempts:0}]);
   assert.equal(sent(),0);
-  await db.query("update auth_limits set window_start=now(),attempts=29 where key='mail-dispatch'");
+  await db.query("update auth_limits set window_start=now(),attempts=29 where key='mail-dispatch:total'");
   await Promise.all([request("/mail",{}),other("/mail",{})]);
   assert.deepEqual(await rows(),[{status:"accepted",attempts:1},{status:"queued",attempts:0}]);
   assert.equal(sent(),1);
-  await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key='mail-dispatch'");
+  await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key='mail-dispatch:total'");
   await Promise.all([request("/mail",{}),other("/mail",{})]);
   assert.deepEqual(await rows(),[{status:"accepted",attempts:1},{status:"accepted",attempts:1}]);
   assert.equal(sent(),2);
@@ -91,7 +91,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   const third="/workspaces/"+(await thirdWorkspace.json()).id;
   const isolated=["workspace-cap@assent.example","second-workspace-cap@assent.example","workspace-progress@assent.example"];
   const queuedInvites=[request,other,(action,data)=>send(admin,third,action,data)];
-  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch'");
+  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch:total'");
   for(const [index,address] of isolated.entries()){
     assert.equal((await queuedInvites[index]("/invites",{email:address,role:"employee"})).status(),201);
   }
@@ -99,7 +99,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   await db.query(`insert into auth_limits(key,window_start,attempts)
     select key,now(),12 from unnest($1::text[]) as key
     on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`,[saturatedWorkspaces]);
-  await db.query("update auth_limits set window_start=now(),attempts=18 where key in ('mail-dispatch','mail-dispatch:non-reset')");
+  await db.query("update auth_limits set window_start=now(),attempts=18 where key in ('mail-dispatch:total','mail-dispatch:non-reset')");
   await send(admin,third,"/mail",{});
   assert.equal(ses.messages(isolated[2],testSubjects).length,0);
   await invokeMailSchedule();

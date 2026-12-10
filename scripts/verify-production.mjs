@@ -148,8 +148,14 @@ async function verifyCredentialRecovery() {
   assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"accepted"}]);
   assert.equal(identity.accountLinkRequests,1);
   assert.equal(ses.received.length,1);
+  const {rows:mailWindows}=await db.query(`select key,window_start::text,
+    window_start=date_trunc('minute',window_start) as aligned
+    from auth_limits where key in ('mail-dispatch:total','mail-dispatch:non-reset') order by key`);
+  assert.equal(mailWindows.length,2);
+  assert.ok(mailWindows.every(window=>window.aligned));
+  assert.equal(mailWindows[0].window_start,mailWindows[1].window_start);
 
-  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch'");
+  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch:total'");
   const firstReset = await accountRequest("forgot");
   assert.equal(firstReset.status,200);
   assert.deepEqual(await firstReset.json(),{requested:true});
@@ -160,7 +166,7 @@ async function verifyCredentialRecovery() {
   assert.equal(identity.accountLinkRequests,2);
   assert.equal(ses.messages(email,/Reset/).length,0);
 
-  await db.query("update auth_limits set window_start=now(),attempts=24 where key='mail-dispatch'");
+  await db.query("update auth_limits set window_start=now(),attempts=24 where key='mail-dispatch:total'");
   const schedule = ses.accountSchedule;
   assert.equal(schedule?.State,"ENABLED");
   assert.equal(schedule?.ScheduleExpression,"rate(1 minute)");
@@ -172,8 +178,8 @@ async function verifyCredentialRecovery() {
   assert.deepEqual((await resetJobs()).rows,[{id:deferred.id,status:"accepted",attempts:1}]);
   assert.equal(identity.accountLinkRequests,2);
   assert.equal(ses.messages(email,/Reset/).length,1);
-  assert.equal((await db.query("select attempts from auth_limits where key='mail-dispatch'")).rows[0].attempts,25);
-  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch'");
+  assert.equal((await db.query("select attempts from auth_limits where key='mail-dispatch:total'")).rows[0].attempts,25);
+  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch:total'");
   const verificationRecipient="verification-under-reset-cap@example.test";
   assert.equal((await fetch(origin+"/api/app/auth/signup",{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
@@ -183,7 +189,7 @@ async function verifyCredentialRecovery() {
   const secondReset=async()=>(await resetJobs()).rows.find(row=>row.id!==deferred.id);
   assert.equal((await secondReset()).status,"queued");
   await db.query("update auth_limits set window_start=now(),attempts=6 where key='mail-dispatch:reset'");
-  await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key in ('mail-dispatch','mail-dispatch:verify')");
+  await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key in ('mail-dispatch:total','mail-dispatch:verify')");
   await invokeMailSchedule();
   assert.equal((await secondReset()).status,"queued");
   await ses.mail(verificationRecipient,/Verify your Assent email address/);
@@ -200,7 +206,7 @@ async function verifyCredentialRecovery() {
   assert.equal(ses.messages(verificationRecipient,/Reset/).length,0);
   await invokeMailSchedule();
   assert.equal(ses.messages(verificationRecipient,/Reset/).length,1);
-  await db.query("delete from auth_limits where key in ('mail-dispatch','mail-dispatch:non-reset','mail-dispatch:reset','mail-dispatch:verify')");
+  await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:non-reset','mail-dispatch:reset','mail-dispatch:verify')");
 }
 
 try {
