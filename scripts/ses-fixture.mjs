@@ -2,18 +2,39 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 
-export async function sesFixture(port=0) {
+export async function sesFixture(port=0, { scheduleFailures = 0 } = {}) {
   const received = [];
   const modes = new Map();
   const acknowledgements = new Map();
+  let accountSchedule;
+  let failedScheduleRequests = 0;
   const server = createServer(async (request,response) => {
-    if (request.method !== "POST" || request.url !== "/v2/email/outbound-emails") {
+    const path = new URL(request.url,"http://127.0.0.1").pathname;
+    const scheduler = path === "/schedules/assent-account-mail";
+    if (!scheduler && (request.method !== "POST" || path !== "/v2/email/outbound-emails")) {
       response.writeHead(404).end();
       return;
     }
     const pieces = [];
     for await (const piece of request) pieces.push(piece);
-    const data = JSON.parse(Buffer.concat(pieces).toString());
+    const data = pieces.length ? JSON.parse(Buffer.concat(pieces).toString()) : {};
+    if (scheduler) {
+      response.setHeader("Content-Type","application/json");
+      const arn = "arn:aws:scheduler:us-east-1:111111111111:schedule/assent-fixture/assent-account-mail";
+      if (request.method === "GET") {
+        if (failedScheduleRequests < scheduleFailures) {
+          failedScheduleRequests++;
+          response.writeHead(503).end("{}");
+          return;
+        }
+        if (accountSchedule) response.end(JSON.stringify(accountSchedule));
+        else response.writeHead(404,{"x-amzn-errortype":"ResourceNotFoundException"}).end("{}");
+      } else if (request.method === "POST" || request.method === "PUT") {
+        accountSchedule = {...data,Arn:arn};
+        response.end(JSON.stringify({ScheduleArn:arn}));
+      } else response.writeHead(404).end();
+      return;
+    }
     const recipient = data.Destination.ToAddresses[0];
     const mode = modes.get(recipient);
     received.push({mode:mode ?? "success",data});
@@ -56,5 +77,8 @@ export async function sesFixture(port=0) {
     acknowledgements.set(recipient, {received:send.resolve,release:reply.promise});
     return {received:send.promise,release:reply.resolve};
   }
-  return {endpoint,received,messages,mail,holdAcknowledgement,setMode:(email,mode)=>modes.set(email,mode),close:()=>server.close()};
+  return {endpoint,received,messages,mail,holdAcknowledgement,get accountSchedule(){return accountSchedule;},
+    get failedScheduleRequests(){return failedScheduleRequests;},
+    allowSchedule(){scheduleFailures=0;},
+    setMode:(email,mode)=>modes.set(email,mode),close:()=>server.close()};
 }
