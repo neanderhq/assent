@@ -3,12 +3,14 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { registerHooks, stripTypeScriptTypes } from "node:module";
 import { test } from "node:test";
+import { fileURLToPath } from "node:url";
 import { SESv2Client } from "@aws-sdk/client-sesv2";
 import { NextRequest } from "next/server.js";
 import pg from "pg";
 
 const root = new URL("../", import.meta.url);
 const route = new URL("app/api/app/[...parts]/route.ts", root).href;
+const routePath = fileURLToPath(route);
 const server = new URL("server/", root).href;
 const sessionFixture = `
   export const sessionName = "session", sessionSeconds = 1;
@@ -17,10 +19,15 @@ const sessionFixture = `
   export const applyEmailAction = undefined, authenticate = undefined, endSession = undefined, resetEmail = undefined;
 `;
 
+function isWorkspaceRoute(url) {
+  // Node may percent-encode the brackets in the catch-all route's file URL.
+  return url?.startsWith("file:") && fileURLToPath(url) === routePath;
+}
+
 test("workspace GET leaves due mail queued for the administrator drain", async (t) => {
   const hooks = registerHooks({
     resolve(specifier, context, nextResolve) {
-      if (context.parentURL === route) {
+      if (isWorkspaceRoute(context.parentURL)) {
         if (specifier === "next/server") return nextResolve("next/server.js", context);
         if (specifier === "@/server/auth") {
           return nextResolve(`data:text/javascript,${encodeURIComponent(sessionFixture)}`, context);
@@ -35,7 +42,7 @@ test("workspace GET leaves due mail queued for the administrator drain", async (
       return nextResolve(specifier, context);
     },
     load(url, context, nextLoad) {
-      if (url === route || (url.startsWith(server) && url.endsWith(".ts"))) {
+      if (isWorkspaceRoute(url) || (url.startsWith(server) && url.endsWith(".ts"))) {
         const source = stripTypeScriptTypes(readFileSync(new URL(url), "utf8"), { mode: "transform" });
         return { format: "module", source, shortCircuit: true };
       }
@@ -110,9 +117,22 @@ test("workspace GET leaves due mail queued for the administrator drain", async (
   assert.equal(send.mock.callCount(), 0);
   assert.equal(job.status, "queued");
 
-  const drain = await POST(new NextRequest(`${url}/mail`, {
-    method: "POST", headers: { origin, cookie: "session=member" },
-  }), { params: Promise.resolve({ parts: [...parts, "mail"] }) });
+  function drainMail(headers) {
+    return POST(new NextRequest(`${url}/mail`, { method: "POST", headers }), {
+      params: Promise.resolve({ parts: [...parts, "mail"] }),
+    });
+  }
+
+  const cookie = "session=member";
+  assert.equal((await drainMail({ cookie })).status, 403);
+  member.role = "employee";
+  assert.equal((await drainMail({ origin, cookie })).status, 403);
+  assert.deepEqual(updates, []);
+  assert.equal(send.mock.callCount(), 0);
+  assert.equal(job.status, "queued");
+
+  member.role = "admin";
+  const drain = await drainMail({ origin, cookie });
   assert.equal(drain.status, 202);
   assert.equal(send.mock.callCount(), 1);
   assert.deepEqual(send.mock.calls[0].arguments[0].input.Destination.ToAddresses, [recipient]);
