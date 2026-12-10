@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { once } from "node:events";
 import { createServer, request as send } from "node:http";
+import { deleteApp, initializeApp } from "firebase-admin/app";
+import { getAuth } from "firebase-admin/auth";
 
 export const authProject="demo-assent";
 
@@ -77,6 +79,60 @@ export async function authFixture(port,tenant) {
   return {
     port:proxy.address().port,generatedActions,
     setMetadataDenied(value) { deniedMetadata=value; },
+    async seedPendingPasswordSession(email,password) {
+      const previous = process.env.FIREBASE_AUTH_EMULATOR_HOST;
+      process.env.FIREBASE_AUTH_EMULATOR_HOST = "127.0.0.1:" + port;
+      const app = initializeApp({projectId:authProject},"assent-pending-session-fixture");
+      try {
+        const native = getAuth(app).tenantManager().authForTenant(tenant);
+        const user = await native.getUserByEmail(email);
+        assert.equal(user.emailVerified,false);
+        await native.updateUser(user.uid,{password});
+        const session = await fetch(
+          `http://127.0.0.1:${port}/identitytoolkit.googleapis.com/v1/accounts:signInWithPassword?key=${authProject}`,{
+            method:"POST",headers:{"Content-Type":"application/json"},
+            body:JSON.stringify({email,password,tenantId:tenant,returnSecureToken:true}),
+          },
+        );
+        assert.equal(session.status,200);
+        const {refreshToken,idToken} = await session.json();
+        assert.ok(refreshToken && idToken);
+        const claims = await native.verifyIdToken(idToken,true);
+        assert.equal(claims.email_verified,false);
+        const refresh = () => fetch(`http://127.0.0.1:${port}/securetoken.googleapis.com/v1/token?key=${authProject}`,{
+          method:"POST",body:new URLSearchParams({grant_type:"refresh_token",refresh_token:refreshToken}),
+        });
+        return {
+          authenticatedAt:claims.auth_time * 1000,
+          async verifyOriginalSession() {
+            return native.verifyIdToken(idToken,true);
+          },
+          refresh,
+          async assertRefreshedSessionRevoked() {
+            const response = await refresh();
+            if (!response.ok) {
+              assert.ok([400,401].includes(response.status));
+              return;
+            }
+            // The local emulator may mint another ID token from an old refresh token.
+            // Check revocation on the token returned by that actual exchange, too.
+            const {id_token:refreshed} = await response.json();
+            assert.ok(refreshed);
+            await assert.rejects(native.verifyIdToken(refreshed,true),{code:"auth/id-token-revoked"});
+          },
+          async close() {
+            await deleteApp(app);
+            if (previous === undefined) delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+            else process.env.FIREBASE_AUTH_EMULATOR_HOST = previous;
+          },
+        };
+      } catch (error) {
+        await deleteApp(app);
+        if (previous === undefined) delete process.env.FIREBASE_AUTH_EMULATOR_HOST;
+        else process.env.FIREBASE_AUTH_EMULATOR_HOST = previous;
+        throw error;
+      }
+    },
     holdNextUserLookup() {
       const received=Promise.withResolvers();
       const released=Promise.withResolvers();

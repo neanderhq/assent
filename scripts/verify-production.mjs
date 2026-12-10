@@ -98,59 +98,76 @@ async function verifyCredentialRecovery() {
   } finally {
     identity.setMetadataDenied(false);
   }
-  const acknowledgement=ses.holdAcknowledgement(email);
-  const response=accountRequest("resend");
+  const earlier = await identity.seedPendingPasswordSession(email,competingPassword);
   try {
-    const reached=await Promise.race([
-      acknowledgement.received.then(()=>"SES request"),
-      response.then(()=>"app response"),
-      delay(8_000,"timeout",{ref:false}),
-    ]);
-    assert.equal(reached,"SES request","The resend returned before the native SES submission started.");
-    assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"sending"}]);
-    const outcome=await Promise.race([
-      response.then(()=>"app response"),
-      delay(100,"still waiting"),
-    ]);
-    assert.equal(outcome,"still waiting","The resend returned before SES acknowledgement.");
+    await verifyMailboxEnrollment(earlier);
   } finally {
-    acknowledgement.release();
-    await response;
+    await earlier.close();
   }
-  const resend=await response;
-  assert.equal(resend.status,200);
-  assert.deepEqual(await resend.json(),{verified:false,queued:true});
-  const verificationMail=await ses.mail(email,/Verify your Assent email address/);
-  assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"accepted"}]);
-  assert.equal(identity.accountLinkRequests,1);
-  assert.equal(ses.received.length,1);
 
-  const href=verificationMail.Content.Simple.Body.Text.Data.split("\n").find(line=>line.startsWith(origin+"/auth/action"));
-  assert.ok(href,"Expected an enrollment link in the disposable inbox");
-  const code=new URL(href).searchParams.get("code");
-  assert.ok(code);
-  const verify=(password)=>fetch(origin+"/api/app/auth/action",{
-    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({mode:"verifyEmail",code,password}),
-    signal:AbortSignal.timeout(8_000),
-  });
-  const lookup=identity.holdNextUserLookup();
-  const completion=verify(password);
-  try {
-    assert.equal(await Promise.race([
-      lookup.received.then(()=>"lookup"),
-      completion.then(()=>"response"),
-      delay(5_000,"timeout",{ref:false}),
-    ]),"lookup");
-    assert.equal((await verify(competingPassword)).status,429);
-    await assertReadiness(200);
-  } finally {
-    lookup.release();
-    const completed=await completion;
-    assert.equal(completed.status,200);
+  async function verifyMailboxEnrollment(earlier) {
+    assert.equal((await earlier.refresh()).status,200);
+    const acknowledgement=ses.holdAcknowledgement(email);
+    const response=accountRequest("resend");
+    try {
+      const reached=await Promise.race([
+        acknowledgement.received.then(()=>"SES request"),
+        response.then(()=>"app response"),
+        delay(8_000,"timeout",{ref:false}),
+      ]);
+      assert.equal(reached,"SES request","The resend returned before the native SES submission started.");
+      assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"sending"}]);
+      const outcome=await Promise.race([
+        response.then(()=>"app response"),
+        delay(100,"still waiting"),
+      ]);
+      assert.equal(outcome,"still waiting","The resend returned before SES acknowledgement.");
+    } finally {
+      acknowledgement.release();
+      await response;
+    }
+    const resend=await response;
+    assert.equal(resend.status,200);
+    assert.deepEqual(await resend.json(),{verified:false,queued:true});
+    const verificationMail=await ses.mail(email,/Verify your Assent email address/);
+    assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"accepted"}]);
+    assert.equal(identity.accountLinkRequests,1);
+    assert.equal(ses.received.length,1);
+
+    const href=verificationMail.Content.Simple.Body.Text.Data.split("\n").find(line=>line.startsWith(origin+"/auth/action"));
+    assert.ok(href,"Expected an enrollment link in the disposable inbox");
+    const code=new URL(href).searchParams.get("code");
+    assert.ok(code);
+    const verify=(password)=>fetch(origin+"/api/app/auth/action",{
+      method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+      body:JSON.stringify({mode:"verifyEmail",code,password}),
+      signal:AbortSignal.timeout(8_000),
+    });
+    // Identity Platform uses whole seconds for refresh-token revocation.
+    await delay(Math.max(0,earlier.authenticatedAt+1000-Date.now()));
+    const lookup=identity.holdNextUserLookup();
+    const completion=verify(password);
+    try {
+      assert.equal(await Promise.race([
+        lookup.received.then(()=>"lookup"),
+        completion.then(()=>"response"),
+        delay(5_000,"timeout",{ref:false}),
+      ]),"lookup");
+      assert.equal((await verify(competingPassword)).status,429);
+      await assertReadiness(200);
+    } finally {
+      lookup.release();
+      const completed=await completion;
+      assert.equal(completed.status,200);
+    }
+    await assert.rejects(earlier.verifyOriginalSession(),{code:"auth/id-token-revoked"});
+    await earlier.assertRefreshedSessionRevoked();
+    assert.equal((await accountRequest("signin",competingPassword)).status,401);
+    const owner = await accountRequest("signin");
+    assert.equal(owner.status,200);
+    assert.equal((await owner.json()).verified,true);
+    assert.ok(owner.headers.getSetCookie().some(cookie=>cookie.startsWith("assent_session=")));
   }
-  assert.equal((await accountRequest("signin",competingPassword)).status,401);
-  assert.equal((await (await accountRequest("signin")).json()).verified,true);
 }
 
 try {
