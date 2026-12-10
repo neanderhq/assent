@@ -20,7 +20,7 @@ function tenant() {
   return getAuth(firebase).tenantManager().authForTenant(tenantId);
 }
 
-type ProviderResponse = {idToken?:string;email?:string;requestType?:string};
+type ProviderResponse = {idToken?:string;email?:string;requestType?:string;alreadyRegistered?:boolean};
 const invalidLink = () => new AppError(422, "This link has expired, has already been used, or belongs to another environment.");
 
 async function provider(method: string, input: Record<string, unknown>) {
@@ -40,6 +40,11 @@ async function provider(method: string, input: Record<string, unknown>) {
     if (response.status === 429) throw new AppError(429, "Too many attempts. Try again later.");
     if (response.status >= 500) throw new AppError(503, "Managed sign-in is temporarily unavailable.");
     if (method === "update" || method === "resetPassword") throw invalidLink();
+    if (method === "signUp") {
+      const body=await response.json().catch(()=>null) as {error?:{message?:string}} | null;
+      if (body?.error?.message === "EMAIL_EXISTS") return {alreadyRegistered:true};
+      throw new AppError(503,"Managed enrollment is temporarily unavailable.");
+    }
     throw new AppError(401, "Email or password is incorrect.");
   }
   return await response.json() as ProviderResponse;
@@ -84,12 +89,11 @@ async function accountMail(kind: "verify"|"reset", email: string, returnTo: stri
 
 export async function requestEnrollment(email: string, returnTo?: string) {
   if (!await limit("credentials",email,12)) throw new AppError(429,"Too many attempts. Try again in 15 minutes.");
-  const client = tenant();
-  try {
-    await client.createUser({email});
-  } catch (error) {
-    if ((error as {code?:string})?.code !== "auth/email-already-exists") throw error;
-    const user = await client.getUserByEmail(email);
+  // The tenant assigns the UID. Discard the random bootstrap password and any
+  // returned tokens. Mailbox confirmation is the only way to set a usable password.
+  const enrollment=await provider("signUp",{email,password:randomBytes(32).toString("base64url")});
+  if (enrollment.alreadyRegistered) {
+    const user=await tenant().getUserByEmail(email);
     if (user.emailVerified || user.disabled) return null;
   }
   return accountMail("verify",email,safeReturn(returnTo));

@@ -76,10 +76,21 @@ test("mailbox confirmation replaces a pending password before enabling sign-in",
       return {url:import.meta.url,shortCircuit:true};
     },
   });
-  const {applyEmailAction,authenticate} = await import(authUrl).finally(() => hooks.deregister());
+  const {applyEmailAction,authenticate,requestEnrollment} = await import(authUrl).finally(() => hooks.deregister());
+  let registered=false;
   t.mock.method(globalThis,"fetch",async (url, options) => {
     const method = new URL(url).pathname.split(":").at(-1);
     const input = JSON.parse(options.body);
+    if (method === "signUp") {
+      assert.equal(input.tenantId,"fixture");
+      assert.equal(input.email,email);
+      assert.match(input.password,/^[a-zA-Z0-9_-]{43}$/);
+      assert.equal(options.headers.Authorization,undefined);
+      if (registered) return Response.json({error:{message:"EMAIL_EXISTS"}},{status:400});
+      registered=true;
+      user.password=input.password;
+      return Response.json({idToken:"fixture-unused-token"});
+    }
     if (method === "signInWithPassword") {
       return input.email === email && input.password === user.password
         ? Response.json({idToken:"fixture"}) : Response.json({}, {status:400});
@@ -94,8 +105,15 @@ test("mailbox confirmation replaces a pending password before enabling sign-in",
     return Response.json({});
   });
 
+  assert.ok(await requestEnrollment(email));
+  const bootstrap=user.password;
+  assert.notEqual(bootstrap,initialPassword);
+  assert.ok(await requestEnrollment(email));
+  assert.equal(user.password,bootstrap);
+  assert.equal((await authenticate(email,bootstrap)).verified,false);
   await applyEmailAction("verifyEmail",code,chosenPassword);
-  await assert.rejects(authenticate(email,initialPassword),{status:401});
+  assert.equal(await requestEnrollment(email),null);
+  await assert.rejects(authenticate(email,bootstrap),{status:401});
   assert.equal((await authenticate(email,chosenPassword)).verified,true);
   await assert.rejects(applyEmailAction("verifyEmail",code,initialPassword),{status:422});
 });
