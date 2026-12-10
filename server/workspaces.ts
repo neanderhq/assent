@@ -120,7 +120,7 @@ export async function sendInvite(id: string, actor: Actor, input: z.infer<typeof
     );
     if (existing) throw conflict("An active invitation already exists. Revoke it before sending a new one.");
     if (!await takeBudget(db, "invite-sender:" + digest(actor.uid), 3600, 10)
-      || !await takeBudget(db, "invite-recipient:" + digest(input.email.toLowerCase()), 900, 1)) {
+      || !await takeBudget(db, "invite-recipient:" + workspace.id + ":" + digest(input.email.toLowerCase()), 900, 1)) {
       throw new AppError(429, "Too many invitations. Try again later.");
     }
     const invite = randomUUID();

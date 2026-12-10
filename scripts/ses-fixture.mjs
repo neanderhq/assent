@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { once } from "node:events";
 
-export async function sesFixture(port=0) {
+export async function sesFixture(port=0, { scheduleFailures = 0 } = {}) {
   const received = [];
   const modes = new Map();
   const acknowledgements = new Map();
   let accountSchedule;
+  let failedScheduleRequests = 0;
   const server = createServer(async (request,response) => {
     const path = new URL(request.url,"http://127.0.0.1").pathname;
     const scheduler = path === "/schedules/assent-account-mail";
@@ -21,6 +22,11 @@ export async function sesFixture(port=0) {
       response.setHeader("Content-Type","application/json");
       const arn = "arn:aws:scheduler:us-east-1:111111111111:schedule/assent-fixture/assent-account-mail";
       if (request.method === "GET") {
+        if (failedScheduleRequests < scheduleFailures) {
+          failedScheduleRequests++;
+          response.writeHead(503).end("{}");
+          return;
+        }
         if (accountSchedule) response.end(JSON.stringify(accountSchedule));
         else response.writeHead(404,{"x-amzn-errortype":"ResourceNotFoundException"}).end("{}");
       } else if (request.method === "POST" || request.method === "PUT") {
@@ -72,5 +78,6 @@ export async function sesFixture(port=0) {
     return {received:send.promise,release:reply.resolve};
   }
   return {endpoint,received,messages,mail,holdAcknowledgement,get accountSchedule(){return accountSchedule;},
+    get failedScheduleRequests(){return failedScheduleRequests;},
     setMode:(email,mode)=>modes.set(email,mode),close:()=>server.close()};
 }

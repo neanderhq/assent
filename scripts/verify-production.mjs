@@ -78,6 +78,24 @@ async function assertReadiness(status) {
   assert.deepEqual(await response.json(),{status:status===200?"ready":"unavailable"});
 }
 
+async function invokeMailSchedule() {
+  const publicOrigin = "https://assent-fixture.example.test";
+  const previousOrigin = process.env.ASSENT_ACCOUNT_MAIL_ORIGIN;
+  const fetchApp = globalThis.fetch;
+  process.env.ASSENT_ACCOUNT_MAIL_ORIGIN = publicOrigin;
+  globalThis.fetch = (url, options) => {
+    assert.equal(url.href, publicOrigin + "/api/jobs/account-mail");
+    return fetchApp(origin + "/api/jobs/account-mail", options);
+  };
+  try {
+    await runAccountMailSchedule(JSON.parse(ses.accountSchedule.Target.Input));
+  } finally {
+    globalThis.fetch = fetchApp;
+    if (previousOrigin === undefined) delete process.env.ASSENT_ACCOUNT_MAIL_ORIGIN;
+    else process.env.ASSENT_ACCOUNT_MAIL_ORIGIN = previousOrigin;
+  }
+}
+
 async function verifyCredentialRecovery() {
   const email="assent-credential-recovery@example.test";
   const accountRequest=(action)=>fetch(origin+"/api/app/auth/"+action,{
@@ -140,29 +158,11 @@ async function verifyCredentialRecovery() {
   const schedule = ses.accountSchedule;
   assert.equal(schedule?.State,"ENABLED");
   assert.equal(schedule?.ScheduleExpression,"rate(1 minute)");
-  const endpoint = origin + "/api/jobs/account-mail";
-  assert.equal((await fetch(endpoint,{method:"POST"})).status,404);
+  assert.equal((await fetch(origin + "/api/jobs/account-mail",{method:"POST"})).status,404);
   assert.equal((await resetJobs()).rows[0].status,"queued");
-  const publicOrigin = "https://assent-fixture.example.test";
-  const previousOrigin = process.env.ASSENT_ACCOUNT_MAIL_ORIGIN;
-  const fetchApp = globalThis.fetch;
-  process.env.ASSENT_ACCOUNT_MAIL_ORIGIN = publicOrigin;
-  globalThis.fetch = (url, options) => {
-    assert.equal(url.href, publicOrigin + "/api/jobs/account-mail");
-    return fetchApp(endpoint, options).then(response => {
-      assert.equal(response.status,204);
-      return response;
-    });
-  };
-  try {
-    const invocation = JSON.parse(schedule.Target.Input);
-    await runAccountMailSchedule(invocation);
-    await runAccountMailSchedule(invocation);
-  } finally {
-    globalThis.fetch = fetchApp;
-    if (previousOrigin === undefined) delete process.env.ASSENT_ACCOUNT_MAIL_ORIGIN;
-    else process.env.ASSENT_ACCOUNT_MAIL_ORIGIN = previousOrigin;
-  }
+  await db.query("update auth_limits set window_start=now(),attempts=6 where key='mail-dispatch:verify'");
+  await invokeMailSchedule();
+  await invokeMailSchedule();
   assert.deepEqual((await resetJobs()).rows,[{id:deferred.id,status:"accepted",attempts:1}]);
   assert.equal(identity.accountLinkRequests,2);
   assert.equal(ses.messages(email,/Reset/).length,1);
@@ -194,7 +194,7 @@ try {
   emulator.on("error",error=>{authError=error;});
   const tenant=await newFixtureTenant("127.0.0.1:"+authPort).catch(error=>{throw authError ?? error;});
   identity=await authFixture(authPort,tenant);
-  ses=await sesFixture();
+  ses=await sesFixture(0,{scheduleFailures:2});
   const environment={
     NODE_ENV:"production",HOSTNAME:local?"127.0.0.1":"0.0.0.0",PORT:String(port),
     APP_ORIGIN:origin,DATABASE_URL:databaseUrl(host,hostPg),ASSENT_OUTBOX_SECRET:"only for this disposable automated verification",
@@ -210,6 +210,8 @@ try {
     NEANDER_EMAIL_FROM:"assent@sender.example",AWS_SES_CONFIGURATION_SET:"assent-test",
   };
   await startApp(environment);
+  assert.equal(ses.failedScheduleRequests,2);
+  assert.equal(ses.accountSchedule?.State,"ENABLED","the scheduler recovers before account traffic");
   assert.deepEqual(await (await fetch(origin+"/api/health")).json(),{status:"ok"});
   await assertReadiness(503);
   await assertStartupReadiness(origin, 503);
@@ -233,7 +235,7 @@ try {
   }});
   assert.deepEqual(identity.generatedActions,new Set(["VERIFY_EMAIL","PASSWORD_RESET"]));
   // The journey receives the original pool and completes its query assertions before restart.
-  await exerciseQueue({db,workspace:space,admin,foreign,outsider,ses,origin});
+  await exerciseQueue({db,workspace:space,admin,foreign,outsider,ses,origin,invokeMailSchedule});
   await captureMail(browser,payloads,origin);
   for(const {label,context} of recordings){
     const video=context.pages()[0]?.video();

@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import assert from "node:assert/strict";
 import { mkdir, writeFile } from "node:fs/promises";
 
@@ -10,7 +11,7 @@ async function waitStatus(db,recipient,status) {
   assert.fail(recipient+" did not reach "+status);
 }
 
-export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,origin}) {
+export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,origin,invokeMailSchedule}) {
   const send=(actor,space,action,data)=>actor.request.post("/api/app"+space+action,{headers:{Origin:origin},data});
   const request=(action,data)=>send(admin,workspace,action,data);
   const other=(action,data)=>send(outsider,foreign,action,data);
@@ -48,9 +49,20 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
     request("/invites",{email:shared.toUpperCase(),role:"employee"}),
     other("/invites",{email:shared,role:"employee"}),
   ]);
-  assert.deepEqual(sameAddress.map(r=>r.status()).sort((a,b)=>a-b),[201,429]);
-  assert.equal((await db.query("select count(*)::int as count from invites where email=$1",[shared])).rows[0].count,1);
-  assert.equal((await db.query("select count(*)::int as count from outbox where recipient=$1",[shared])).rows[0].count,1);
+  assert.deepEqual(sameAddress.map(r=>r.status()),[201,201]);
+  assert.equal((await db.query("select count(*)::int as count from invites where email=$1",[shared])).rows[0].count,2);
+  const sharedJobs=async()=>(await db.query(
+    "select status,attempts from outbox where recipient=$1 order by status",[shared],
+  )).rows;
+  assert.deepEqual(await sharedJobs(),[{status:"accepted",attempts:1},{status:"queued",attempts:0}]);
+  assert.equal(ses.messages(shared,testSubjects).length,1);
+  const recipientBudget="invite-delivery:"+createHash("sha256").update(shared).digest("hex");
+  await db.query("update auth_limits set window_start=now()-interval '16 minutes' where key=$1",[recipientBudget]);
+  await db.query("update outbox set next_at=now() where recipient=$1 and status='queued'",[shared]);
+  await db.query("update auth_limits set window_start=now(),attempts=6 where key='mail-dispatch:verify'");
+  await invokeMailSchedule();
+  assert.deepEqual(await sharedJobs(),[{status:"accepted",attempts:1},{status:"accepted",attempts:1}]);
+  assert.equal(ses.messages(shared,testSubjects).length,2);
 
   const distinct=["budget-primary@assent.example","budget-secondary@assent.example"];
   const rows=async()=>(await db.query("select status,attempts from outbox where recipient=any($1::text[]) order by status",[distinct])).rows;

@@ -353,10 +353,10 @@ test("a revocation after mail cleanup makes the pending job obsolete before clai
       if (sql.startsWith("select * from workspaces")) return { rows: [{ id: workspace }] };
       if (sql.startsWith("select id,email,name,role,active")) return { rows: [member] };
       if (sql.startsWith("update invites set revoked_at")) return { rowCount: 1 };
-      if (sql.startsWith("select id from outbox job")) {
+      if (sql.startsWith("select id, kind, recipient, attempts from outbox job")) {
         assert.equal(cleanedUp, true);
         assert.deepEqual(await revokeInvite(workspace, admin, invite), { revoked: true });
-        assert.match(sql, /from outbox job.*status in \('queued','retry'\)/);
+        assert.match(sql, /from outbox job[\s\S]*status in \('queued','retry'\)/);
         assert.match(sql, /from invites i where i.id=job.related_id and i.accepted_at is null and i.revoked_at is null/);
         assert.match(sql, /for update skip locked/);
         assert.deepEqual(job, { status: "obsolete", payload: null });
@@ -405,16 +405,21 @@ function mockMailClaims(t, jobs, eligible) {
       release() { if (selected) locked.delete(selected.id); },
       async query(sql, parameters) {
         if (sql === "begin" || sql === "commit" || sql === "rollback") return {};
-        if (sql.startsWith("select id from outbox job")) {
+        if (sql.startsWith("select id, kind, recipient, attempts from outbox job")) {
           assert.match(sql, /for update skip locked/);
           const allowed = eligible(sql);
           selected = jobs.find((job) => !locked.has(job.id) && ["queued", "retry"].includes(job.status) && allowed(job));
           if (!selected) return { rows: [] };
           locked.add(selected.id);
-          return { rows: [{ id: selected.id }] };
+          return { rows: [selected] };
         }
+        if (sql === "savepoint dispatch_budget") return {};
         if (sql.includes("insert into auth_limits")) {
           assert.ok(selected, "Only a selected delivery consumes dispatch budget");
+          if (selected.kind === "invite" && parameters[0].startsWith("invite-delivery:")) {
+            assert.deepEqual(parameters.slice(1),[900,1]);
+            return { rowCount: 1 };
+          }
           assert.deepEqual(parameters, ["mail-dispatch", 60, 24]);
           return { rowCount: 1 };
         }

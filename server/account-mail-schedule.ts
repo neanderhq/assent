@@ -1,4 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { CreateScheduleCommand, GetScheduleCommand, SchedulerClient, UpdateScheduleCommand } from "@aws-sdk/client-scheduler";
 
 function authorization() {
@@ -15,11 +16,11 @@ export function isAccountMailDispatch(request: Request) {
 }
 
 let reconciledUntil = 0;
-let reconciling: Promise<void> | undefined;
+let reconciling: Promise<boolean> | undefined;
 
 export function ensureAccountMailSchedule() {
   if (reconciling) return reconciling;
-  if (Date.now() < reconciledUntil) return;
+  if (Date.now() < reconciledUntil) return true;
   const { AWS_REGION, AWS_SCHEDULER_GROUP, AWS_SCHEDULER_EXECUTION_ROLE_ARN, ASSENT_ACCOUNT_MAIL_ARN } = process.env;
   const token = authorization();
   if (!AWS_REGION || !AWS_SCHEDULER_GROUP || !AWS_SCHEDULER_EXECUTION_ROLE_ARN || !ASSENT_ACCOUNT_MAIL_ARN || !token) return;
@@ -46,7 +47,24 @@ export function ensureAccountMailSchedule() {
       await client.send(new UpdateScheduleCommand(schedule), options);
     }
     reconciledUntil = Date.now() + 60_000;
-  })().catch(() => console.error("Assent account mail schedule could not be reconciled."))
+    return true;
+  })().catch(() => {
+    console.error("Assent account mail schedule could not be reconciled.");
+    return false;
+  })
     .finally(() => { client.destroy(); reconciling = undefined; });
   return reconciling;
+}
+
+// Cloud Run supplies CPU during startup. Retry transient registration failures before
+// the server starts accepting traffic, then continue while the process has CPU.
+export async function startAccountMailSchedule() {
+  for (const retryDelay of [0, 500, 1_000]) {
+    if (retryDelay) await delay(retryDelay);
+    if (await ensureAccountMailSchedule() !== false) return;
+  }
+  const retry = async () => {
+    if (await ensureAccountMailSchedule() === false) setTimeout(() => void retry(), 15_000).unref();
+  };
+  setTimeout(() => void retry(), 15_000).unref();
 }
