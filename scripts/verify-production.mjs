@@ -222,17 +222,60 @@ async function verifyCredentialRecovery() {
   const resetPriorityKey="reset-priority:"+createHash("sha256").update(verificationRecipient).digest("hex");
   await db.query(`insert into auth_limits(key,window_start,attempts) values ($1,now(),3)
     on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`,[resetPriorityKey]);
-  assert.equal((await fetch(origin+"/api/app/auth/action",{
+  const verifyCode=code=>fetch(origin+"/api/app/auth/action",{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({mode:"verifyEmail",code:pendingVerifyCode}),
-  })).status,200);
-  assert.equal((await db.query("select verified_recovery from outbox where id=$1",[pendingRecovery.id])).rows[0].verified_recovery,true);
+    body:JSON.stringify({mode:"verifyEmail",code}),
+  });
+  const pendingStatus=async()=>(await db.query("select verified_recovery,status from outbox where id=$1",[pendingRecovery.id])).rows[0];
+  await db.query("update auth_limits set attempts=0 where key='mail-dispatch:pending-reset'");
+  ses.setMode(verificationRecipient,"throttle");
+  const sendingRecovery=ses.holdAcknowledgement(verificationRecipient);
+  const heldRecovery=competingReset();
+  try {
+    const reached=await Promise.race([sendingRecovery.received.then(()=>true),heldRecovery.then(()=>false),delay(8_000,false,{ref:false})]);
+    assert.equal(reached,true);
+    assert.deepEqual(await pendingStatus(),{verified_recovery:false,status:"sending"});
+    assert.equal((await verifyCode(pendingVerifyCode)).status,200);
+    assert.deepEqual(await pendingStatus(),{verified_recovery:true,status:"sending"});
+  } finally {
+    sendingRecovery.release();
+    assert.equal((await heldRecovery).status,200);
+  }
+  assert.deepEqual(await pendingStatus(),{verified_recovery:true,status:"retry"});
+  ses.setMode(verificationRecipient,"success");
   await db.query("update auth_limits set attempts=2 where key='mail-dispatch:pending-reset'");
   await db.query("update auth_limits set attempts=0 where key='mail-dispatch:reset'");
-  assert.equal((await competingReset()).status,200);
+  await db.query("update outbox set next_at=now() where id=$1",[pendingRecovery.id]);
+  await invokeMailSchedule();
   assert.deepEqual((await db.query("select id,verified_recovery,status from outbox where kind='reset' and recipient=$1",[verificationRecipient])).rows,
     [{id:pendingRecovery.id,verified_recovery:true,status:"accepted"}]);
-  assert.equal(ses.messages(verificationRecipient,/Reset/).length,1);
+  assert.equal(ses.messages(verificationRecipient,/Reset/).length,2);
+  await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:workspace','mail-dispatch:reset','mail-dispatch:pending-reset','mail-dispatch:verify')");
+  const deferredPromotion="verification-with-outbox-failure@assent.example";
+  const fixtureAction=kind=>fetch(origin+"/api/app/auth/"+kind,{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({email:deferredPromotion,...(kind==="signup"?{password}:{})}),
+  });
+  assert.equal((await fixtureAction("signup")).status,200);
+  const promotionMessage=await ses.mail(deferredPromotion,/Verify your Assent email address/);
+  const promotionLink=promotionMessage.Content.Simple.Body.Text.Data.split(/\s+/).find(part=>part.startsWith(origin));
+  await db.query("insert into auth_limits(key,window_start,attempts) values ('mail-dispatch:pending-reset',date_trunc('minute',now()),2)");
+  assert.equal((await fixtureAction("forgot")).status,200);
+  const checkPromotion=async()=>(await db.query("select verified_recovery,status from outbox where kind='reset' and recipient=$1",[deferredPromotion])).rows[0];
+  assert.deepEqual(await checkPromotion(),{verified_recovery:false,status:"queued"});
+  await db.query(`create function fixture_fail_promotion() returns trigger language plpgsql as $$
+    begin raise exception 'fixture promotion unavailable'; end $$;
+    create trigger fixture_fail_promotion before update of verified_recovery on outbox for each row
+      when (new.recipient='verification-with-outbox-failure@assent.example' and new.verified_recovery)
+      execute function fixture_fail_promotion();`);
+  try {
+    assert.equal((await verifyCode(new URL(promotionLink).searchParams.get("code"))).status,200);
+    assert.deepEqual(await checkPromotion(),{verified_recovery:false,status:"queued"});
+  } finally {
+    await db.query("drop trigger fixture_fail_promotion on outbox; drop function fixture_fail_promotion()");
+  }
+  await invokeMailSchedule();
+  assert.deepEqual(await checkPromotion(),{verified_recovery:true,status:"accepted"});
   await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:workspace','mail-dispatch:reset','mail-dispatch:pending-reset','mail-dispatch:verify')");
 }
 

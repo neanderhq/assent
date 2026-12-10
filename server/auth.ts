@@ -1,6 +1,7 @@
 import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { createHash, randomBytes } from "node:crypto";
+import { setTimeout as delay } from "node:timers/promises";
 import { accountActionCode } from "./account-links";
 import { appOrigin, publicAuthConfig } from "./config";
 import { database, transaction } from "./db";
@@ -155,13 +156,37 @@ export async function resetEmail(email: string, returnTo?: string) {
   return accountMail("reset",email,safeReturn(returnTo));
 }
 
+export async function reconcileRecoveryPriority() {
+  const db = database();
+  const { rows } = await db.query<{id:string;recipient:string}>(`select id,recipient from outbox
+    where workspace_id is null and kind='reset' and not verified_recovery
+      and status in ('queued','retry') and expires_at>now()
+    order by touched_at,id limit 12`);
+  if (!rows.length) return;
+  const addresses = [...new Set(rows.map(row=>row.recipient))];
+  const result = await Promise.race([
+    tenant().getUsers(addresses.map(email=>({email}))),
+    delay(2_500, undefined, {ref:false}),
+  ]);
+  if (!result) return;
+  const verified = result.users.filter(user=>user.emailVerified&&!user.disabled).map(user=>user.email?.toLowerCase()).filter(Boolean);
+  await db.query(`update outbox set verified_recovery=verified_recovery or recipient=any($2::text[]),
+    touched_at=case when status in ('queued','retry') then clock_timestamp() else touched_at end
+    where id=any($1::uuid[]) and expires_at>now() and status in ('queued','retry','sending')`,
+    [rows.map(row=>row.id),verified]);
+}
+
 export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code: string, password?: string) {
   if (mode === "verifyEmail") {
     const identity = await provider("update",{oobCode:code});
     if (identity.emailVerified && identity.email) {
-      await database().query(`update outbox set verified_recovery=true
-        where workspace_id is null and kind='reset' and recipient=$1
-          and status in ('queued','retry') and expires_at>now()`,[identity.email.toLowerCase()]);
+      try {
+        await database().query(`update outbox set verified_recovery=true
+          where workspace_id is null and kind='reset' and recipient=$1
+            and status in ('queued','retry','sending') and expires_at>now()`,[identity.email.toLowerCase()]);
+      } catch {
+        console.warn("Assent queued recovery mail will be reconciled by the scheduler.");
+      }
     }
   } else {
     await provider("resetPassword",{oobCode:code,newPassword:password});
