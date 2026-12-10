@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, writeFile, mkdtemp, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -198,6 +198,22 @@ try {
   seed();
   process.env.FIREBASE_AUTH_EMULATOR_HOST="127.0.0.1:"+authPort;
   await seedFixtureIdentities(tenant);
+  const rateLimitedEmail="assent-rate-limited@example.test";
+  const fallbackKey="credentials:"+createHash("sha256").update(rateLimitedEmail).digest("hex");
+  await db.query("insert into auth_limits(key,attempts) values ($1,12)",[fallbackKey]);
+  const loginPost=email=>fetch(origin+"/api/app/auth/signin",{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json","X-Forwarded-For":"192.0.2.10"},
+    body:JSON.stringify({email,password:"Assent seeded fixture only!"}),
+  });
+  try {
+    assert.equal((await loginPost(rateLimitedEmail)).status,429);
+    const independent=await loginPost("avery@juniper.example");
+    assert.equal(independent.status,200);
+    assert.deepEqual(await independent.json(),{verified:true});
+    assert.ok(independent.headers.has("set-cookie"));
+  } finally {
+    await db.query("delete from auth_limits where key=$1",[fallbackKey]);
+  }
   const gallerySession=await browser.newContext({viewport:{width:1440,height:900}});
   const gallery=await gallerySession.newPage();
   await gallery.goto(origin);

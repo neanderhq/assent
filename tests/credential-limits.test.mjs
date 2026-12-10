@@ -10,11 +10,11 @@ test('credential backoff leaves an independent client able to verify the same ac
     attempts.set(key, count);
     return count <= max;
   };
-  const firstClient = new Headers({'x-forwarded-for':'192.0.2.10'});
-  const secondClient = new Headers({'x-forwarded-for':'192.0.2.20'});
+  const firstClient = new Headers({'x-fixture-client-ip':'192.0.2.10'});
+  const secondClient = new Headers({'x-fixture-client-ip':'192.0.2.20'});
   const email = 'account@example.test';
   const invalid = new Error('Invalid credentials');
-  const check = (client, verify) => checkCredentials(credentialSource(client, true), email, limit, verify);
+  const check = (client, verify) => checkCredentials(credentialSource(client, 'x-fixture-client-ip'), email, limit, verify);
 
   for (let count = 0; count < 12; count++) {
     await assert.rejects(check(firstClient, async () => { throw invalid; }), invalid);
@@ -25,8 +25,9 @@ test('credential backoff leaves an independent client able to verify the same ac
   assert.equal(await check(secondClient, verify), verified);
 });
 
-test('credential source uses the ingress peer only on Cloud Run', () => {
+test('credential source expects an explicitly trusted single address', () => {
   const headers = new Headers({'x-forwarded-for':'192.0.2.10, 192.0.2.20'});
-  assert.equal(credentialSource(headers, true), '192.0.2.20');
-  assert.equal(credentialSource(headers, false), 'unknown');
+  assert.equal(credentialSource(headers, 'x-forwarded-for'), undefined);
+  assert.equal(credentialSource(headers, ''), undefined);
+  assert.equal(credentialSource(new Headers({'x-fixture-client-ip':'2001:0DB8::1'}), 'x-fixture-client-ip'), '[2001:db8::1]');
 });
