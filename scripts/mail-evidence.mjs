@@ -57,6 +57,26 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   )).rows;
   assert.deepEqual(await sharedJobs(),[{status:"accepted",attempts:1},{status:"queued",attempts:0}]);
   assert.equal(ses.messages(shared,testSubjects).length,1);
+  async function visibleMail(actor,space,recipient) {
+    const response=await actor.request.get("/api/app"+space+"/settings");
+    assert.equal(response.status(),200);
+    const jobs=(await response.json()).mail.filter(job=>job.recipient===recipient);
+    assert.equal(jobs.length,1);
+    const {id,...status}=jobs[0];
+    assert.ok(id);
+    return status;
+  }
+  const sharedMail=await Promise.all([visibleMail(admin,workspace,shared),visibleMail(outsider,foreign,shared)]);
+  assert.deepEqual(sharedMail.map(job=>job.status).sort(),["accepted","queued"]);
+  const deferredIndex=sharedMail.findIndex(job=>job.status==="queued");
+  const withNoOtherInvite="settings-pending@assent.example";
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
+  const [deferredActor,deferredWorkspace,invite]=deferredIndex===0 ? [admin,workspace,request] : [outsider,foreign,other];
+  assert.equal((await invite("/invites",{email:withNoOtherInvite,role:"employee"})).status(),201);
+  const undispatched=await visibleMail(deferredActor,deferredWorkspace,withNoOtherInvite);
+  assert.deepEqual(undispatched,{...sharedMail[deferredIndex],recipient:withNoOtherInvite});
+  assert.deepEqual(Object.keys(undispatched).sort(),["attempts","kind","last_error","recipient","status"]);
+  await db.query("update auth_limits set attempts=0 where key='mail-dispatch:total'");
   const recipientBudget="invite-delivery:"+createHash("sha256").update(shared).digest("hex");
   await db.query("update auth_limits set window_start=now()-interval '16 minutes' where key=$1",[recipientBudget]);
   await db.query("update outbox set next_at=now() where recipient=$1 and status='queued'",[shared]);
