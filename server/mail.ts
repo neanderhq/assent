@@ -128,8 +128,13 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
              and next_at<=now() and expires_at>now() and ($3::text is null or dedupe_key=$3)
              and not ((${deliveryBudget})=any($4::text[]))
              and (workspace_id is null or not (workspace_id=any($5::uuid[]))) and ${eligibleMail}
+             and (kind<>'invite' or not exists (
+               select 1 from auth_limits cooldown
+               where cooldown.key='invite-delivery:' || encode(sha256(convert_to(lower(job.recipient),'UTF8')),'hex')
+                 and cooldown.attempts>=1 and cooldown.window_start>statement_timestamp()-make_interval(secs => $6)
+             ))
            order by (kind='reset' and verified_recovery) desc, next_at, id for update skip locked limit 1`,
-          [...scope,dedupeKey ?? null,[...limitedKinds],[...limitedWorkspaces,...servedWorkspaces]],
+          [...scope,dedupeKey ?? null,[...limitedKinds],[...limitedWorkspaces,...servedWorkspaces],recipientWindow],
         );
         if (!candidate) return;
         await claim.query("savepoint dispatch_budget");

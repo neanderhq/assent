@@ -169,10 +169,25 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   await invokeMailSchedule();
   assert.equal((await waitStatus(db,rollover,"accepted")).attempts,1);
 
+  await db.query("delete from auth_limits where key like 'mail-dispatch:%' or key like 'invite-sender:%'");
+  const cooling=Array.from({length:12},(_,index)=>`cooling-${index}@assent.example`);
+  for(const [index,email] of cooling.entries()) {
+    assert.equal((await (index%2===0?request:other)("/invites",{email,role:"employee"})).status(),201);
+  }
+  await db.query("update outbox set next_at=now()-interval '5 minutes' where recipient=any($1::text[])",[cooling]);
+  await db.query(`insert into auth_limits(key,window_start,attempts)
+    select key,now(),1 from unnest($1::text[]) as key`,[cooling.map(email=>"invite-delivery:"+createHash("sha256").update(email).digest("hex"))]);
+  const unrelated="unrelated-with-cooling-backlog@assent.example";
+  assert.equal((await other("/invites",{email:unrelated,role:"employee"})).status(),201);
+  await invokeMailSchedule();
+  assert.equal((await waitStatus(db,unrelated,"accepted")).attempts,1);
+  assert.equal(cooling.reduce((count,email)=>count+ses.messages(email,testSubjects).length,0),0);
+
   await writeFile("test-results/outbox-assertions.json",JSON.stringify({
     definiteThrottle:"queued retry waits for the shared recipient cooldown, then submits the original payload",
     uncertain:"dropped socket and stale sending lease become unknown without replay",
     definiteReject:"provider error preserved and terminal",
+    cooldownBacklog:"the scheduler skips a full batch of cooling recipients and delivers unrelated mail in the same run",
     fixture:"SES v2 protocol fixture. No live delivery measured.",
   },null,2));
   return operatorOutcomes;
