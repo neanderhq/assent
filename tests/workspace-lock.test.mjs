@@ -353,7 +353,7 @@ test("a revocation after mail cleanup makes the pending job obsolete before clai
       if (sql.startsWith("select * from workspaces")) return { rows: [{ id: workspace }] };
       if (sql.startsWith("select id,email,name,role,active")) return { rows: [member] };
       if (sql.startsWith("update invites set revoked_at")) return { rowCount: 1 };
-      if (sql.startsWith("select id, kind, recipient, attempts from outbox job")) {
+      if (sql.startsWith("select id, kind, recipient, attempts, workspace_id from outbox job")) {
         assert.equal(cleanedUp, true);
         assert.deepEqual(await revokeInvite(workspace, admin, invite), { revoked: true });
         assert.match(sql, /from outbox job[\s\S]*status in \('queued','retry'\)/);
@@ -405,19 +405,23 @@ function mockMailClaims(t, jobs, eligible) {
       release() { if (selected) locked.delete(selected.id); },
       async query(sql, parameters) {
         if (sql === "begin" || sql === "commit" || sql === "rollback") return {};
-        if (sql.startsWith("select id, kind, recipient, attempts from outbox job")) {
+        if (sql.startsWith("select id, kind, recipient, attempts, workspace_id from outbox job")) {
           assert.match(sql, /for update skip locked/);
           const allowed = eligible(sql);
           selected = jobs.find((job) => !locked.has(job.id) && ["queued", "retry"].includes(job.status) && allowed(job));
           if (!selected) return { rows: [] };
           locked.add(selected.id);
-          return { rows: [selected] };
+          return { rows: [{...selected,workspace_id:workspace}] };
         }
         if (sql === "savepoint dispatch_budget") return {};
         if (sql.includes("insert into auth_limits")) {
           assert.ok(selected, "Only a selected delivery consumes dispatch budget");
           if (selected.kind === "invite" && parameters[0].startsWith("invite-delivery:")) {
             assert.deepEqual(parameters.slice(1),[900,1]);
+            return { rowCount: 1 };
+          }
+          if (parameters[0].startsWith("mail-dispatch:workspace:")) {
+            assert.deepEqual(parameters,["mail-dispatch:workspace:"+workspace,60,12]);
             return { rowCount: 1 };
           }
           assert.deepEqual(parameters, ["mail-dispatch", 60, 24]);

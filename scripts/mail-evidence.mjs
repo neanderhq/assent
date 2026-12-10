@@ -83,6 +83,18 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   await Promise.all([request("/mail",{}),other("/mail",{})]);
   assert.deepEqual(await rows(),[{status:"accepted",attempts:1},{status:"accepted",attempts:1}]);
   assert.equal(sent(),2);
+  const workspaceAllowance="mail-dispatch:workspace:"+workspace.split("/").at(-1);
+  const isolated=["workspace-cap@assent.example","workspace-progress@assent.example"];
+  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch'");
+  assert.equal((await request("/invites",{email:isolated[0],role:"employee"})).status(),201);
+  assert.equal((await other("/invites",{email:isolated[1],role:"employee"})).status(),201);
+  await db.query("update auth_limits set window_start=now(),attempts=12 where key=$1",[workspaceAllowance]);
+  await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key='mail-dispatch'");
+  await invokeMailSchedule();
+  assert.equal((await waitStatus(db,isolated[0],"queued")).attempts,0);
+  assert.equal((await waitStatus(db,isolated[1],"accepted")).attempts,1);
+  assert.equal(ses.messages(isolated[0],testSubjects).length,0);
+  assert.equal(ses.messages(isolated[1],testSubjects).length,1);
   await writeFile("test-results/outbox-assertions.json",JSON.stringify({
     definiteThrottle:"queued retry, frozen payload, single claim across concurrent drains, accepted by fixture",
     uncertain:"dropped socket and stale sending lease become unknown without replay",

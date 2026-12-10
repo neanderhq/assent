@@ -167,6 +167,20 @@ async function verifyCredentialRecovery() {
   assert.equal(identity.accountLinkRequests,2);
   assert.equal(ses.messages(email,/Reset/).length,1);
   assert.equal((await db.query("select attempts from auth_limits where key='mail-dispatch'")).rows[0].attempts,25);
+  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch'");
+  const verificationRecipient="verification-under-reset-cap@example.test";
+  assert.equal((await fetch(origin+"/api/app/auth/signup",{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({email:verificationRecipient,password}),
+  })).status,200);
+  assert.equal((await accountRequest("forgot")).status,200);
+  const secondReset=async()=>(await resetJobs()).rows.find(row=>row.id!==deferred.id);
+  assert.equal((await secondReset()).status,"queued");
+  await db.query("update auth_limits set window_start=now(),attempts=6 where key='mail-dispatch:reset'");
+  await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key in ('mail-dispatch','mail-dispatch:verify')");
+  await invokeMailSchedule();
+  assert.equal((await secondReset()).status,"queued");
+  await ses.mail(verificationRecipient,/Verify your Assent email address/);
   await db.query("update auth_limits set attempts=$1 where key='mail-dispatch'",[ses.received.length]);
 }
 
