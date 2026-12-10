@@ -99,7 +99,7 @@ export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,ori
   await db.query(`insert into auth_limits(key,window_start,attempts)
     select key,now(),12 from unnest($1::text[]) as key
     on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`,[saturatedWorkspaces]);
-  await db.query("update auth_limits set window_start=now(),attempts=18 where key in ('mail-dispatch:total','mail-dispatch:non-reset')");
+  await db.query("update auth_limits set window_start=now(),attempts=12 where key in ('mail-dispatch:total','mail-dispatch:workspace')");
   await send(admin,third,"/mail",{});
   assert.equal(ses.messages(isolated[2],testSubjects).length,0);
   await invokeMailSchedule();

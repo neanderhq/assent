@@ -18,6 +18,11 @@ export function isAccountMailDispatch(request: Request) {
 let reconciledUntil = 0;
 let reconciling: Promise<boolean> | undefined;
 
+export function accountMailScheduleConfigured() {
+  return Boolean(process.env.AWS_REGION && process.env.AWS_SCHEDULER_GROUP &&
+    process.env.AWS_SCHEDULER_EXECUTION_ROLE_ARN && process.env.ASSENT_ACCOUNT_MAIL_ARN && authorization());
+}
+
 export function ensureAccountMailSchedule() {
   if (reconciling) return reconciling;
   if (Date.now() < reconciledUntil) return true;

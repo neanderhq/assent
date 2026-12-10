@@ -77,6 +77,17 @@ async function accountMail(kind: "verify"|"reset", email: string, returnTo: stri
   const pending = await pendingAccountMail(kind,email);
   if (pending) return pending;
   if (!await limit(kind,email,3)) return null;
+  let verifiedRecovery=false;
+  if(kind==="reset"){
+    try{
+      const identity=await tenant().getUserByEmail(email);
+      if(identity.disabled)return null;
+      verifiedRecovery=identity.emailVerified;
+    }catch(error){
+      if((error as {code?:string}).code==="auth/user-not-found")return null;
+      throw error;
+    }
+  }
   const origin = appOrigin();
   const mode = kind === "verify" ? "verifyEmail" : "resetPassword";
   const code = await accountActionCode(kind,email);
@@ -87,7 +98,7 @@ async function accountMail(kind: "verify"|"reset", email: string, returnTo: stri
   if (returnTo !== "/") action.searchParams.set("returnTo",returnTo);
   const key = kind + ":" + createHash("sha256").update(code).digest("hex");
   await transaction((db) => queueMail(db,{
-    kind, recipient:email, key, content:renderMail(kind,action.toString()), expires:new Date(Date.now()+45*60_000),
+    kind, recipient:email, key, content:renderMail(kind,action.toString()), expires:new Date(Date.now()+45*60_000),verifiedRecovery,
   }));
   return key;
 }

@@ -1,7 +1,9 @@
 import migrations from "../drizzle/meta/_journal.json";
+import { accountMailScheduleConfigured } from "./account-mail-schedule";
 import { database } from "./db";
 
 export async function dependenciesReady() {
+  if(process.env.NEANDER_EMAIL_FROM && process.env.AWS_SES_CONFIGURATION_SET && !accountMailScheduleConfigured())return false;
   const version = migrations.entries.at(-1)?.when;
   try {
     const probe = {
