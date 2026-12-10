@@ -123,6 +123,25 @@ async function verifyCredentialRecovery() {
   assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"accepted"}]);
   assert.equal(identity.accountLinkRequests,1);
   assert.equal(ses.received.length,1);
+
+  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch'");
+  const firstReset = await accountRequest("forgot");
+  assert.equal(firstReset.status,200);
+  assert.deepEqual(await firstReset.json(),{requested:true});
+  const resetJobs = () => db.query("select id,status,attempts from outbox where recipient=$1 and kind='reset'",[email]);
+  const {rows:[deferred]} = await resetJobs();
+  assert.equal(deferred.status,"queued");
+  assert.equal(deferred.attempts,0);
+  assert.equal(identity.accountLinkRequests,2);
+  assert.equal(ses.messages(email,/Reset/).length,0);
+
+  await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key='mail-dispatch'");
+  const retried = await accountRequest("forgot");
+  assert.equal(retried.status,200);
+  assert.deepEqual(await retried.json(),{requested:true});
+  assert.deepEqual((await resetJobs()).rows,[{id:deferred.id,status:"accepted",attempts:1}]);
+  assert.equal(identity.accountLinkRequests,2);
+  assert.equal(ses.messages(email,/Reset/).length,1);
 }
 
 try {
@@ -173,7 +192,7 @@ try {
   assert.equal((await fetch(origin+"/api/missing")).status,404);
   await verifyCredentialRecovery();
   browser=await chromium.launch({headless:true});
-  const {payloads,workspace:space,admin,recordings}=await approvalJourney({browser,origin,ses,db,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
+  const {payloads,workspace:space,admin,foreign,outsider,recordings}=await approvalJourney({browser,origin,ses,db,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
     await stopApp();
     await db.end();
     docker("stop","--time","5",postgres);
@@ -186,7 +205,7 @@ try {
   }});
   assert.deepEqual(identity.generatedActions,new Set(["VERIFY_EMAIL","PASSWORD_RESET"]));
   // The journey receives the original pool and completes its query assertions before restart.
-  await exerciseQueue({db,workspace:space,admin,ses,origin});
+  await exerciseQueue({db,workspace:space,admin,foreign,outsider,ses,origin});
   await captureMail(browser,payloads,origin);
   for(const {label,context} of recordings){
     const video=context.pages()[0]?.video();

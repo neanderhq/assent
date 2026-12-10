@@ -426,7 +426,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
       "mobile layout and keyboard field order","native password reset and replay rejection",
     ]},null,2));
     if(record) await writeFile("test-results/recordings/chapters.json",JSON.stringify(chapters,null,2));
-    return {payloads,workspace,admin,recordings:contexts};
+    return {payloads,workspace,admin,foreign,outsider,recordings:contexts};
   } catch(error) {
     for(const {label,context} of contexts){
       const page=context.pages()[0];

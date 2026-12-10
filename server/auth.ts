@@ -64,7 +64,18 @@ async function limit(kind: string, email: string, max: number) {
   return count.attempts <= max;
 }
 
+async function pendingAccountMail(kind: "verify"|"reset", email: string) {
+  const { rows: [pending] } = await database().query<{dedupe_key:string}>(
+    "select dedupe_key from outbox where workspace_id is null and kind=$1 and recipient=$2 " +
+    "and status in ('queued','retry') and expires_at>now() order by created_at desc,id limit 1",
+    [kind,email],
+  );
+  return pending?.dedupe_key ?? null;
+}
+
 async function accountMail(kind: "verify"|"reset", email: string, returnTo: string) {
+  const pending = await pendingAccountMail(kind,email);
+  if (pending) return pending;
   if (!await limit(kind,email,3)) return null;
   const origin = appOrigin();
   const mode = kind === "verify" ? "verifyEmail" : "resetPassword";
@@ -89,7 +100,7 @@ export async function authenticate(mode: "signin"|"signup"|"resend", email: stri
   const token = await client.verifyIdToken(idToken);
   if (!token.email || token.email.toLowerCase() !== email) throw new AppError(401,"Managed sign-in could not verify this email address.");
   if (!token.email_verified) {
-    const key = mode !== "signin" ? await accountMail("verify",email,safeReturn(returnTo)) : null;
+    const key = mode !== "signin" ? await accountMail("verify",email,safeReturn(returnTo)) : await pendingAccountMail("verify",email);
     return {verified:false as const, queued:!!key, key};
   }
   if (mode === "resend") return {verified:false as const, queued:false, key:null};

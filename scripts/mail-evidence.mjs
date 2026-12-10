@@ -10,8 +10,10 @@ async function waitStatus(db,recipient,status) {
   assert.fail(recipient+" did not reach "+status);
 }
 
-export async function exerciseQueue({db,workspace,admin,ses,origin}) {
-  const request=(action,data)=>admin.request.post("/api/app"+workspace+action,{headers:{Origin:origin},data});
+export async function exerciseQueue({db,workspace,admin,foreign,outsider,ses,origin}) {
+  const send=(actor,space,action,data)=>actor.request.post("/api/app"+space+action,{headers:{Origin:origin},data});
+  const request=(action,data)=>send(admin,workspace,action,data);
+  const other=(action,data)=>send(outsider,foreign,action,data);
   const testSubjects=/You’re invited to/;
   const throttle="throttle@assent.example";
   const uncertain="uncertain@assent.example";
@@ -40,6 +42,35 @@ export async function exerciseQueue({db,workspace,admin,ses,origin}) {
   await request("/mail",{});
   assert.equal((await waitStatus(db,stale,"unknown")).attempts,1);
   assert.equal(ses.messages(stale,testSubjects).length,0);
+
+  const shared="same-recipient@assent.example";
+  const sameAddress=await Promise.all([
+    request("/invites",{email:shared.toUpperCase(),role:"employee"}),
+    other("/invites",{email:shared,role:"employee"}),
+  ]);
+  assert.deepEqual(sameAddress.map(r=>r.status()).sort((a,b)=>a-b),[201,429]);
+  assert.equal((await db.query("select count(*)::int as count from invites where email=$1",[shared])).rows[0].count,1);
+  assert.equal((await db.query("select count(*)::int as count from outbox where recipient=$1",[shared])).rows[0].count,1);
+
+  const distinct=["budget-primary@assent.example","budget-secondary@assent.example"];
+  const rows=async()=>(await db.query("select status,attempts from outbox where recipient=any($1::text[]) order by status",[distinct])).rows;
+  const sent=()=>distinct.reduce((count,address)=>count+ses.messages(address,testSubjects).length,0);
+  await db.query("update auth_limits set window_start=now(),attempts=30 where key='mail-dispatch'");
+  const queued=await Promise.all([
+    request("/invites",{email:distinct[0],role:"employee"}),
+    other("/invites",{email:distinct[1],role:"employee"}),
+  ]);
+  assert.deepEqual(queued.map(r=>r.status()),[201,201]);
+  assert.deepEqual(await rows(),[{status:"queued",attempts:0},{status:"queued",attempts:0}]);
+  assert.equal(sent(),0);
+  await db.query("update auth_limits set window_start=now(),attempts=29 where key='mail-dispatch'");
+  await Promise.all([request("/mail",{}),other("/mail",{})]);
+  assert.deepEqual(await rows(),[{status:"accepted",attempts:1},{status:"queued",attempts:0}]);
+  assert.equal(sent(),1);
+  await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key='mail-dispatch'");
+  await Promise.all([request("/mail",{}),other("/mail",{})]);
+  assert.deepEqual(await rows(),[{status:"accepted",attempts:1},{status:"accepted",attempts:1}]);
+  assert.equal(sent(),2);
   await writeFile("test-results/outbox-assertions.json",JSON.stringify({
     definiteThrottle:"queued retry, frozen payload, single claim across concurrent drains, accepted by fixture",
     uncertain:"dropped socket and stale sending lease become unknown without replay",

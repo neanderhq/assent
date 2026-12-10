@@ -124,7 +124,7 @@ export async function POST(req: NextRequest, context: Context) {
         const input = z.object({email:emailAddress,password:space === "signup" ? password : z.string().min(1).max(128),returnTo:z.string().optional()}).parse(await jsonBody(req));
         const auth = await authenticate(space,input.email,input.password,input.returnTo);
         if (!auth.verified) {
-          if (auth.key) await processMail(null, auth.key);
+          if (auth.key) await processMail(null, auth.key, 1);
           return result({verified:false,queued:auth.queued});
         }
         const response = result({verified:true});
@@ -134,7 +134,7 @@ export async function POST(req: NextRequest, context: Context) {
       if (space === "forgot") {
         const input = z.object({email:emailAddress,returnTo:z.string().optional()}).parse(await jsonBody(req));
         const key = await resetEmail(input.email,input.returnTo);
-        if (key) await processMail(null, key);
+        if (key) await processMail(null, key, 1);
         return result({requested:true});
       }
       if (space === "action") {
