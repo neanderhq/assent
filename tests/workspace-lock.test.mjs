@@ -421,10 +421,14 @@ function mockMailClaims(t, jobs, eligible) {
             return { rowCount: 1 };
           }
           if (parameters[0].startsWith("mail-dispatch:workspace:")) {
-            assert.deepEqual(parameters,["mail-dispatch:workspace:"+workspace,60,12]);
+            assert.deepEqual(parameters,["mail-dispatch:workspace:"+workspace,60,8]);
             return { rowCount: 1 };
           }
-          assert.deepEqual(parameters, ["mail-dispatch", 60, 24]);
+          if (parameters[0] === "mail-dispatch:non-reset") {
+            assert.deepEqual(parameters,["mail-dispatch:non-reset",60,18]);
+            return { rowCount: 1 };
+          }
+          assert.deepEqual(parameters, ["mail-dispatch", 60, 30]);
           return { rowCount: 1 };
         }
         assert.match(sql, /^update outbox set status='sending'/);

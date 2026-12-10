@@ -10,6 +10,10 @@ const totalDeliveriesPerMinute = 30;
 const accountDeliveriesPerKind = 6;
 const workspaceDeliveriesPerMinute = 12;
 const deliveriesWithoutRecoveryReserve = totalDeliveriesPerMinute - accountDeliveriesPerKind;
+const scheduledWorkspaceReserve = 6;
+const immediateNonResetLimit = deliveriesWithoutRecoveryReserve - scheduledWorkspaceReserve;
+const immediateWorkspaceLimit = 8;
+const immediateResetLimit = 3;
 const recipientWindow = 15 * 60;
 const deliveryScope = `(($2::boolean and workspace_id is not null)
   or (not $2::boolean and workspace_id is not distinct from $1))`;
@@ -66,7 +70,7 @@ const eligibleMail = `
   ))`;
 
 type MailJob = {
-  id: string; kind: MailKind; recipient: string; payload: Encrypted; attempts: number;
+  id: string; kind: MailKind; recipient: string; payload: Encrypted; attempts: number; workspace_id: string|null;
 };
 
 function messageText(error: unknown) {
@@ -86,7 +90,7 @@ function reportOutcome(kind: MailKind, status: string, reason?: string) {
 }
 
 // Null targets account mail. An omitted workspace targets due mail across workspaces.
-export async function dispatchMail(workspace: string | null | undefined, dedupeKey?: string, limit = 12) {
+export async function dispatchMail(workspace: string | null | undefined, dedupeKey?: string, limit = 12, scheduled = false) {
   const deadline = Date.now() + 20_000;
   const db = database();
   const sender = process.env.NEANDER_EMAIL_FROM;
@@ -108,6 +112,7 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
     );
     const limitedKinds = new Set<MailKind>();
     const limitedWorkspaces = new Set<string>();
+    const servedWorkspaces = new Set<string>();
     for (let count = 0; count < limit && Date.now() < deadline; count++) {
       const job = await transaction(async (claim) => {
         const { rows: [candidate] } = await claim.query<Pick<MailJob, "id" | "recipient" | "kind" | "attempts"> & {workspace_id:string|null}>(
@@ -116,7 +121,7 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
              and not (kind=any($4::text[]))
              and (workspace_id is null or not (workspace_id=any($5::uuid[]))) and ${eligibleMail}
            order by (kind='reset') desc, next_at, id for update skip locked limit 1`,
-          [...scope,dedupeKey ?? null,[...limitedKinds],[...limitedWorkspaces]],
+          [...scope,dedupeKey ?? null,[...limitedKinds],[...limitedWorkspaces,...servedWorkspaces]],
         );
         if (!candidate) return;
         await claim.query("savepoint dispatch_budget");
@@ -132,32 +137,43 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
         }
         const { kind, workspace_id } = candidate;
         const account = kind === "reset" || kind === "verify";
-        if (account && !await takeBudget(claim,"mail-dispatch:"+kind,60,accountDeliveriesPerKind)) {
+        const accountBudget = kind === "reset" && !scheduled ? immediateResetLimit : accountDeliveriesPerKind;
+        if (account && !await takeBudget(claim,"mail-dispatch:"+kind,60,accountBudget)) {
           await claim.query("rollback to savepoint dispatch_budget");
           return {limitedKind:kind,limitedWorkspace:null};
         }
-        if (workspace_id && !await takeBudget(claim,"mail-dispatch:workspace:"+workspace_id,60,workspaceDeliveriesPerMinute)) {
+        const workspaceBudget = scheduled ? workspaceDeliveriesPerMinute : immediateWorkspaceLimit;
+        if (workspace_id && !await takeBudget(claim,"mail-dispatch:workspace:"+workspace_id,60,workspaceBudget)) {
           await claim.query("rollback to savepoint dispatch_budget");
           return {limitedKind:null,limitedWorkspace:workspace_id};
         }
-        const maxDeliveries = kind === "reset" ? totalDeliveriesPerMinute : deliveriesWithoutRecoveryReserve;
-        if (!await takeBudget(claim,"mail-dispatch",60,maxDeliveries)) {
+        const nonResetBudget = scheduled && workspace_id ? deliveriesWithoutRecoveryReserve : immediateNonResetLimit;
+        if (kind !== "reset" && !await takeBudget(claim,"mail-dispatch:non-reset",60,nonResetBudget)) {
+          await claim.query("rollback to savepoint dispatch_budget");
+          return;
+        }
+        if (!await takeBudget(claim,"mail-dispatch",60,totalDeliveriesPerMinute)) {
           await claim.query("rollback to savepoint dispatch_budget");
           return;
         }
         const { rows: [job] } = await claim.query<MailJob>(
-          "update outbox set status='sending', attempts=attempts+1, touched_at=clock_timestamp() where id=$1 returning id,kind,recipient,payload,attempts",
+          "update outbox set status='sending', attempts=attempts+1, touched_at=clock_timestamp() where id=$1 returning id,kind,recipient,payload,attempts,workspace_id",
           [candidate.id],
         );
         return job;
       });
-      if (!job) return;
+      if (!job) {
+        if (!servedWorkspaces.size) return;
+        servedWorkspaces.clear();
+        continue;
+      }
       if (job === "deferred") continue;
       if (!("id" in job)) {
         if (job.limitedKind) limitedKinds.add(job.limitedKind);
         if (job.limitedWorkspace) limitedWorkspaces.add(job.limitedWorkspace);
         continue;
       }
+      if (scheduled && job.workspace_id) servedWorkspaces.add(job.workspace_id);
       let content: MailContent;
       try {
         content = decrypt(job.id, job.payload);

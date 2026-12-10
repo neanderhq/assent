@@ -62,7 +62,12 @@ async function startApp(environment) {
     appContainer=startContainer("app",["--publish","127.0.0.1:"+port+":8080",
       ...Object.entries({...environment,PORT:"8080",HOSTNAME:"0.0.0.0"}).flatMap(([key,value])=>["--env",key+"="+value]),image]);
   }
-  await waitReady(origin);
+  try {
+    await waitReady(origin,()=>Boolean(app && app.exitCode!==null));
+  } catch(error) {
+    if(appContainer) console.error("Fixture app container state:",docker("inspect","--format","{{.State.Status}} {{.State.ExitCode}}",appContainer));
+    throw error;
+  }
 }
 async function stopApp() {
   if(app) await stopProcess(app);
@@ -98,9 +103,10 @@ async function invokeMailSchedule() {
 
 async function verifyCredentialRecovery() {
   const email="assent-credential-recovery@example.test";
+  const password="Fictional credential recovery ABC1!";
   const accountRequest=(action)=>fetch(origin+"/api/app/auth/"+action,{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({email,password:"Fictional credential recovery ABC1!"}),
+    body:JSON.stringify({email,password}),
   });
   const outbox=()=>db.query("select kind,status from outbox where recipient=$1",[email]);
   identity.setMetadataDenied(true);
@@ -181,7 +187,20 @@ async function verifyCredentialRecovery() {
   await invokeMailSchedule();
   assert.equal((await secondReset()).status,"queued");
   await ses.mail(verificationRecipient,/Verify your Assent email address/);
-  await db.query("update auth_limits set attempts=$1 where key='mail-dispatch'",[ses.received.length]);
+  await db.query("update auth_limits set attempts=0 where key='mail-dispatch:reset'");
+  const competingReset=()=>fetch(origin+"/api/app/auth/forgot",{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({email:verificationRecipient}),
+  });
+  assert.equal((await competingReset()).status,200);
+  assert.equal((await secondReset()).status,"accepted");
+  assert.equal(ses.messages(verificationRecipient,/Reset/).length,0);
+  await db.query("update auth_limits set attempts=3 where key='mail-dispatch:reset'");
+  assert.equal((await competingReset()).status,200);
+  assert.equal(ses.messages(verificationRecipient,/Reset/).length,0);
+  await invokeMailSchedule();
+  assert.equal(ses.messages(verificationRecipient,/Reset/).length,1);
+  await db.query("delete from auth_limits where key in ('mail-dispatch','mail-dispatch:non-reset','mail-dispatch:reset','mail-dispatch:verify')");
 }
 
 try {
