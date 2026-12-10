@@ -39,6 +39,25 @@ export async function queueMail(db: PoolClient, input: {
   );
 }
 
+export async function obsoleteMail(db: PoolClient, workspace: string, kind: "invite" | "review", relatedId: string, revision?: number) {
+  await db.query(
+    "update outbox set status='obsolete', payload=null where workspace_id=$1 and kind=$2 and related_id=$3 and status in ('queued','retry') and ($4::integer is null or related_revision<=$4)",
+    [workspace, kind, relatedId, revision ?? null],
+  );
+}
+
+const eligibleMail = `
+  (job.kind<>'review' or exists (
+    select 1 from requests r
+    join request_revisions v on v.request_id=r.id and v.revision=r.current_revision
+    join members m on m.id=v.reviewer_id
+    where r.id=job.related_id and r.current_revision=job.related_revision
+      and m.active and m.email=job.recipient
+      and not exists (select 1 from decisions d where d.request_id=r.id and d.revision=r.current_revision)
+  )) and (job.kind<>'invite' or exists (
+    select 1 from invites i where i.id=job.related_id and i.accepted_at is null and i.revoked_at is null
+  ))`;
+
 type MailJob = {
   id: string; kind: MailKind; recipient: string; payload: Encrypted; attempts: number;
 };
@@ -73,15 +92,16 @@ export async function dispatchMail(workspace: string | null, dedupeKey?: string,
       [workspace],
     );
     await db.query(
-      "update outbox set status='obsolete', payload=null where status in ('queued','retry') and workspace_id is not distinct from $1 and (expires_at <= now() " +
-      "or (kind='review' and not exists (select 1 from requests r join request_revisions v on v.request_id=r.id and v.revision=r.current_revision join members m on m.id=v.reviewer_id where r.id=related_id and r.current_revision=related_revision and m.active and m.email=recipient and not exists(select 1 from decisions d where d.request_id=r.id and d.revision=r.current_revision))) " +
-      "or (kind='invite' and not exists (select 1 from invites i where i.id=related_id and i.accepted_at is null and i.revoked_at is null)))",
+      `update outbox job set status='obsolete', payload=null where status in ('queued','retry')
+       and workspace_id is not distinct from $1 and (expires_at<=now() or not (${eligibleMail}))`,
       [workspace],
     );
     for (let count = 0; count < limit && Date.now() < deadline; count++) {
       const job = await transaction(async (claim) => {
         const { rows: [candidate] } = await claim.query<{id: string}>(
-          "select id from outbox where workspace_id is not distinct from $1 and status in ('queued','retry') and next_at<=now() and expires_at>now() and ($2::text is null or dedupe_key=$2) order by next_at for update skip locked limit 1",
+          `select id from outbox job where workspace_id is not distinct from $1 and status in ('queued','retry')
+             and next_at<=now() and expires_at>now() and ($2::text is null or dedupe_key=$2) and ${eligibleMail}
+           order by next_at for update skip locked limit 1`,
           [workspace,dedupeKey ?? null],
         );
         if (!candidate || !await takeBudget(claim, "mail-dispatch", 60, 30)) return;
