@@ -115,11 +115,12 @@ async function newWorkspace(page,name,person) {
   return pathOf(page).replace(/\/settings$/,"");
 }
 
-async function sendInvite(admin,person,ses) {
+async function sendInvite(admin,person,ses,invokeMailSchedule) {
   await admin.getByLabel("Invitee work email").fill(person.email);
   await roleChoice(admin,"Role",person.role);
   await activate(admin.getByRole("button",{name:"Send invitation"}));
   await expect(admin.getByText("Invitation queued.",{exact:true})).toBeVisible();
+  await invokeMailSchedule();
   return ses.mail(person.email,invite);
 }
 
@@ -172,7 +173,7 @@ async function decide(page,outcome,reason,onDialog) {
   await pauseRecording();
 }
 
-export async function approvalJourney({browser,origin,ses,db,restart,record=false}) {
+export async function approvalJourney({browser,origin,ses,db,restart,invokeMailSchedule,record=false}) {
   await mkdir("test-results",{recursive:true});
   const contexts=[];
   const errors=[];
@@ -212,7 +213,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     await inspectUI(admin,"workspace-create","administrator");
     const workspace=await newWorkspace(admin,workspaceName,people.admin);
     const invites={};
-    for(const role of ["employee","manager","finance"]) invites[role]=await sendInvite(admin,people[role],ses);
+    for(const role of ["employee","manager","finance"]) invites[role]=await sendInvite(admin,people[role],ses,invokeMailSchedule);
     payloads.invitation=invites.employee;
     await pauseRecording();
     mark(admin,false,{name:"Create a workspace and invite reviewers",start:setupStart});
@@ -353,6 +354,8 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
     assert.match(await readFile("test-results/approved.csv","utf8"),/"Fieldnote Studio International","USD","5000.00".*"PO-000001"/);
     mark(finance,false,{name:"Approve in Finance, issue one PO and export CSV",start:financeStart});
 
+    // The independent workspace starts in a later verification window.
+    await db.query("update auth_limits set window_start=date_trunc('minute',now())-interval '1 minute' where key='mail-dispatch:verify'");
     await signUp(outsider,people.outsider,origin,ses);
     const foreign=await newWorkspace(outsider,"Cobalt Orchard",people.outsider);
     assert.notEqual(foreign,workspace);
@@ -426,7 +429,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,record=fals
       "mobile layout and keyboard field order","native password reset and replay rejection",
     ]},null,2));
     if(record) await writeFile("test-results/recordings/chapters.json",JSON.stringify(chapters,null,2));
-    return {payloads,workspace,admin,recordings:contexts};
+    return {payloads,workspace,admin,foreign,outsider,recordings:contexts};
   } catch(error) {
     for(const {label,context} of contexts){
       const page=context.pages()[0];

@@ -4,7 +4,7 @@ import type { z } from "zod";
 import { appOrigin } from "./config";
 import { database, transaction } from "./db";
 import { AppError, conflict, missing } from "./errors";
-import { queueMail } from "./mail";
+import { obsoleteMail, queueMail } from "./mail";
 import { renderMail } from "./mail-template";
 import { saveQuote, type Quote } from "./storage";
 import { amountText, moneyMinor, type RequestInput, type decisionInput } from "./validation";
@@ -126,6 +126,7 @@ export async function revisePurchase(workspace: string, id: string, actor: Actor
     const revision = baseRevision + 1;
     await insertRevision(db,space,member,id,revision,input,file,previous);
     await db.query("update requests set current_revision=$2,updated_at=now() where id=$1", [id,revision]);
+    await obsoleteMail(db, workspace, "review", id, baseRevision);
     return {id,revision};
   });
 }
