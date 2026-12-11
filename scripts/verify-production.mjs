@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, writeFile, mkdtemp, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -15,6 +15,7 @@ import { captureMail,exerciseQueue } from "./mail-evidence.mjs";
 import { storageFixture } from "./gcs-fixture.mjs";
 import { finishUI, inspectUI } from "./ui-evidence.mjs";
 import { sesFixture } from "./ses-fixture.mjs";
+import { handler as runAccountMailSchedule } from "../functions/account-mail/dispatch.mjs";
 
 const fixture="assent-ci-"+randomUUID().slice(0,8);
 const docker=(...args)=>execFileSync("docker",args,{stdio:["ignore","pipe","pipe"]}).toString().trim();
@@ -61,7 +62,12 @@ async function startApp(environment) {
     appContainer=startContainer("app",["--publish","127.0.0.1:"+port+":8080",
       ...Object.entries({...environment,PORT:"8080",HOSTNAME:"0.0.0.0"}).flatMap(([key,value])=>["--env",key+"="+value]),image]);
   }
-  await waitReady(origin);
+  try {
+    await waitReady(origin,()=>Boolean(app && app.exitCode!==null));
+  } catch(error) {
+    if(appContainer) console.error("Fixture app container state:",docker("inspect","--format","{{.State.Status}} {{.State.ExitCode}}",appContainer));
+    throw error;
+  }
 }
 async function stopApp() {
   if(app) await stopProcess(app);
@@ -77,11 +83,30 @@ async function assertReadiness(status) {
   assert.deepEqual(await response.json(),{status:status===200?"ready":"unavailable"});
 }
 
+async function invokeMailSchedule() {
+  const publicOrigin = "https://assent-fixture.example.test";
+  const previousOrigin = process.env.ASSENT_ACCOUNT_MAIL_ORIGIN;
+  const fetchApp = globalThis.fetch;
+  process.env.ASSENT_ACCOUNT_MAIL_ORIGIN = publicOrigin;
+  globalThis.fetch = (url, options) => {
+    assert.equal(url.href, publicOrigin + "/api/jobs/account-mail");
+    return fetchApp(origin + "/api/jobs/account-mail", options);
+  };
+  try {
+    await runAccountMailSchedule(JSON.parse(ses.accountSchedule.Target.Input));
+  } finally {
+    globalThis.fetch = fetchApp;
+    if (previousOrigin === undefined) delete process.env.ASSENT_ACCOUNT_MAIL_ORIGIN;
+    else process.env.ASSENT_ACCOUNT_MAIL_ORIGIN = previousOrigin;
+  }
+}
+
 async function verifyCredentialRecovery() {
   const email="assent-credential-recovery@example.test";
+  const password="Fictional credential recovery ABC1!";
   const accountRequest=(action)=>fetch(origin+"/api/app/auth/"+action,{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({email,password:"Fictional credential recovery ABC1!"}),
+    body:JSON.stringify({email,password}),
   });
   const outbox=()=>db.query("select kind,status from outbox where recipient=$1",[email]);
   identity.setMetadataDenied(true);
@@ -119,10 +144,139 @@ async function verifyCredentialRecovery() {
   const resend=await response;
   assert.equal(resend.status,200);
   assert.deepEqual(await resend.json(),{verified:false,queued:true});
-  await ses.mail(email,/Verify your Assent email address/);
+  const verificationMail=await ses.mail(email,/Verify your Assent email address/);
   assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"accepted"}]);
   assert.equal(identity.accountLinkRequests,1);
   assert.equal(ses.received.length,1);
+  const {rows:mailWindows}=await db.query(`select key,window_start::text,
+    window_start=date_trunc('minute',window_start) as aligned
+    from auth_limits where key in ('mail-dispatch:total','mail-dispatch:verify') order by key`);
+  assert.equal(mailWindows.length,2);
+  assert.ok(mailWindows.every(window=>window.aligned));
+  assert.equal(mailWindows[0].window_start,mailWindows[1].window_start);
+  const verificationLink=verificationMail.Content.Simple.Body.Text.Data.split(/\s+/).find(part=>part.startsWith(origin));
+  const verificationCode=new URL(verificationLink).searchParams.get("code");
+  assert.equal((await fetch(origin+"/api/app/auth/action",{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({mode:"verifyEmail",code:verificationCode}),
+  })).status,200);
+
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
+  const firstReset = await accountRequest("forgot");
+  assert.equal(firstReset.status,200);
+  assert.deepEqual(await firstReset.json(),{requested:true});
+  const resetJobs = () => db.query("select id,status,attempts from outbox where recipient=$1 and kind='reset'",[email]);
+  const {rows:[deferred]} = await resetJobs();
+  assert.equal(deferred.status,"queued");
+  assert.equal(deferred.attempts,0);
+  assert.equal(identity.accountLinkRequests,2);
+  assert.equal(ses.messages(email,/Reset/).length,0);
+
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=24 where key='mail-dispatch:total'");
+  const schedule = ses.accountSchedule;
+  assert.equal(schedule?.State,"ENABLED");
+  assert.equal(schedule?.ScheduleExpression,"rate(1 minute)");
+  assert.equal((await fetch(origin + "/api/jobs/account-mail",{method:"POST"})).status,404);
+  assert.equal((await resetJobs()).rows[0].status,"queued");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=6 where key='mail-dispatch:verify'");
+  await invokeMailSchedule();
+  await invokeMailSchedule();
+  assert.deepEqual((await resetJobs()).rows,[{id:deferred.id,status:"accepted",attempts:1}]);
+  assert.equal(identity.accountLinkRequests,2);
+  assert.equal(ses.messages(email,/Reset/).length,1);
+  assert.equal((await db.query("select attempts from auth_limits where key='mail-dispatch:total'")).rows[0].attempts,25);
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
+  const verificationRecipient="verification-under-reset-cap@example.test";
+  assert.equal((await fetch(origin+"/api/app/auth/signup",{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({email:verificationRecipient,password}),
+  })).status,200);
+  assert.equal((await accountRequest("forgot")).status,200);
+  const secondReset=async()=>(await resetJobs()).rows.find(row=>row.id!==deferred.id);
+  assert.equal((await secondReset()).status,"queued");
+  await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=6 where key='mail-dispatch:reset'");
+  await db.query(`insert into auth_limits(key,window_start,attempts)
+    values ('mail-dispatch:workspace',date_trunc('minute',now()),18)
+    on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`);
+  await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key in ('mail-dispatch:total','mail-dispatch:verify')");
+  await invokeMailSchedule();
+  assert.equal((await secondReset()).status,"queued");
+  const registeredMail=await ses.mail(verificationRecipient,/Verify your Assent email address/);
+  await db.query("update auth_limits set attempts=0 where key='mail-dispatch:reset'");
+  const competingReset=()=>fetch(origin+"/api/app/auth/forgot",{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({email:verificationRecipient}),
+  });
+  assert.equal((await competingReset()).status,200);
+  assert.equal((await secondReset()).status,"accepted");
+  assert.equal(ses.messages(verificationRecipient,/Reset/).length,0);
+  const {rows:[pendingRecovery]}=await db.query("select id,verified_recovery from outbox where kind='reset' and recipient=$1",[verificationRecipient]);
+  assert.equal(pendingRecovery.verified_recovery,false);
+  await db.query(`insert into auth_limits(key,window_start,attempts)
+    values ('mail-dispatch:pending-reset',date_trunc('minute',now()),1)
+    on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`);
+  assert.equal((await competingReset()).status,200);
+  assert.equal(ses.messages(verificationRecipient,/Reset/).length,0);
+  const pendingVerifyLink=registeredMail.Content.Simple.Body.Text.Data.split(/\s+/).find(part=>part.startsWith(origin));
+  const pendingVerifyCode=new URL(pendingVerifyLink).searchParams.get("code");
+  const resetPriorityKey="reset-priority:"+createHash("sha256").update(verificationRecipient).digest("hex");
+  await db.query(`insert into auth_limits(key,window_start,attempts) values ($1,now(),3)
+    on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`,[resetPriorityKey]);
+  const verifyCode=code=>fetch(origin+"/api/app/auth/action",{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({mode:"verifyEmail",code}),
+  });
+  const pendingStatus=async()=>(await db.query("select verified_recovery,status from outbox where id=$1",[pendingRecovery.id])).rows[0];
+  await db.query("update auth_limits set attempts=0 where key='mail-dispatch:pending-reset'");
+  ses.setMode(verificationRecipient,"throttle");
+  const sendingRecovery=ses.holdAcknowledgement(verificationRecipient);
+  const heldRecovery=competingReset();
+  try {
+    const reached=await Promise.race([sendingRecovery.received.then(()=>true),heldRecovery.then(()=>false),delay(8_000,false,{ref:false})]);
+    assert.equal(reached,true);
+    assert.deepEqual(await pendingStatus(),{verified_recovery:false,status:"sending"});
+    assert.equal((await verifyCode(pendingVerifyCode)).status,200);
+    assert.deepEqual(await pendingStatus(),{verified_recovery:true,status:"sending"});
+  } finally {
+    sendingRecovery.release();
+    assert.equal((await heldRecovery).status,200);
+  }
+  assert.deepEqual(await pendingStatus(),{verified_recovery:true,status:"retry"});
+  ses.setMode(verificationRecipient,"success");
+  await db.query("update auth_limits set attempts=2 where key='mail-dispatch:pending-reset'");
+  await db.query("update auth_limits set attempts=0 where key='mail-dispatch:reset'");
+  await db.query("update outbox set next_at=now() where id=$1",[pendingRecovery.id]);
+  await invokeMailSchedule();
+  assert.deepEqual((await db.query("select id,verified_recovery,status from outbox where kind='reset' and recipient=$1",[verificationRecipient])).rows,
+    [{id:pendingRecovery.id,verified_recovery:true,status:"accepted"}]);
+  assert.equal(ses.messages(verificationRecipient,/Reset/).length,2);
+  await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:workspace','mail-dispatch:reset','mail-dispatch:pending-reset','mail-dispatch:verify')");
+  const deferredPromotion="verification-with-outbox-failure@assent.example";
+  const fixtureAction=kind=>fetch(origin+"/api/app/auth/"+kind,{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({email:deferredPromotion,...(kind==="signup"?{password}:{})}),
+  });
+  assert.equal((await fixtureAction("signup")).status,200);
+  const promotionMessage=await ses.mail(deferredPromotion,/Verify your Assent email address/);
+  const promotionLink=promotionMessage.Content.Simple.Body.Text.Data.split(/\s+/).find(part=>part.startsWith(origin));
+  await db.query("insert into auth_limits(key,window_start,attempts) values ('mail-dispatch:pending-reset',date_trunc('minute',now()),2)");
+  assert.equal((await fixtureAction("forgot")).status,200);
+  const checkPromotion=async()=>(await db.query("select verified_recovery,status from outbox where kind='reset' and recipient=$1",[deferredPromotion])).rows[0];
+  assert.deepEqual(await checkPromotion(),{verified_recovery:false,status:"queued"});
+  await db.query(`create function fixture_fail_promotion() returns trigger language plpgsql as $$
+    begin raise exception 'fixture promotion unavailable'; end $$;
+    create trigger fixture_fail_promotion before update of verified_recovery on outbox for each row
+      when (new.recipient='verification-with-outbox-failure@assent.example' and new.verified_recovery)
+      execute function fixture_fail_promotion();`);
+  try {
+    assert.equal((await verifyCode(new URL(promotionLink).searchParams.get("code"))).status,200);
+    assert.deepEqual(await checkPromotion(),{verified_recovery:false,status:"queued"});
+  } finally {
+    await db.query("drop trigger fixture_fail_promotion on outbox; drop function fixture_fail_promotion()");
+  }
+  await invokeMailSchedule();
+  assert.deepEqual(await checkPromotion(),{verified_recovery:true,status:"accepted"});
+  await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:workspace','mail-dispatch:reset','mail-dispatch:pending-reset','mail-dispatch:verify')");
 }
 
 try {
@@ -149,7 +303,7 @@ try {
   emulator.on("error",error=>{authError=error;});
   const tenant=await newFixtureTenant("127.0.0.1:"+authPort).catch(error=>{throw authError ?? error;});
   identity=await authFixture(authPort,tenant);
-  ses=await sesFixture();
+  ses=await sesFixture(0,{scheduleFailures:100});
   const environment={
     NODE_ENV:"production",HOSTNAME:local?"127.0.0.1":"0.0.0.0",PORT:String(port),
     APP_ORIGIN:origin,DATABASE_URL:databaseUrl(host,hostPg),ASSENT_OUTBOX_SECRET:"only for this disposable automated verification",
@@ -160,20 +314,28 @@ try {
     GOOGLE_CLOUD_PROJECT:authProject,NEANDER_STORAGE_BUCKET:"assent-fixture-bucket",
     STORAGE_EMULATOR_HOST:"http://"+host+":"+storage.port,AWS_ENDPOINT_URL:ses.endpoint.replace("127.0.0.1",host),
     AWS_REGION:"us-east-1",AWS_ACCESS_KEY_ID:"assent-fixture",AWS_SECRET_ACCESS_KEY:"assent-fixture",
+    AWS_SCHEDULER_GROUP:"assent-fixture",AWS_SCHEDULER_EXECUTION_ROLE_ARN:"arn:aws:iam::111111111111:role/assent-fixture",
+    ASSENT_ACCOUNT_MAIL_ARN:"arn:aws:lambda:us-east-1:111111111111:function:assent-account-mail",
     NEANDER_EMAIL_FROM:"assent@sender.example",AWS_SES_CONFIGURATION_SET:"assent-test",
   };
   await startApp(environment);
+  assert.ok(ses.failedScheduleRequests>=3);
+  assert.equal(ses.accountSchedule,undefined);
   assert.deepEqual(await (await fetch(origin+"/api/health")).json(),{status:"ok"});
   await assertReadiness(503);
   await assertStartupReadiness(origin, 503);
   execFileSync(process.execPath,[".neander/migrate.mjs"],{env:{...process.env,DATABASE_URL:databaseUrl("127.0.0.1",hostPg)},stdio:"inherit"});
+  await assertReadiness(503);
+  ses.allowSchedule();
+  await until(async()=>(await fetch(origin+"/api/ready")).status===200,"The app never confirmed its mail schedule.");
+  assert.equal(ses.accountSchedule?.State,"ENABLED","the scheduler recovers before account traffic");
   await assertReadiness(200);
   await assertStartupReadiness(origin, 200);
   console.log("PASS: built app startup probe returned HTTP 503 before migration and HTTP 200 afterward.");
   assert.equal((await fetch(origin+"/api/missing")).status,404);
   await verifyCredentialRecovery();
   browser=await chromium.launch({headless:true});
-  const {payloads,workspace:space,admin,recordings}=await approvalJourney({browser,origin,ses,db,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
+  const {payloads,workspace:space,admin,foreign,outsider,recordings}=await approvalJourney({browser,origin,ses,db,invokeMailSchedule,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
     await stopApp();
     await db.end();
     docker("stop","--time","5",postgres);
@@ -186,7 +348,15 @@ try {
   }});
   assert.deepEqual(identity.generatedActions,new Set(["VERIFY_EMAIL","PASSWORD_RESET"]));
   // The journey receives the original pool and completes its query assertions before restart.
-  await exerciseQueue({db,workspace:space,admin,ses,origin});
+  const operatorOutcomes=await exerciseQueue({db,workspace:space,admin,foreign,outsider,ses,origin,invokeMailSchedule});
+  if(appContainer){
+    const events=docker("logs",appContainer).split("\n").filter(line=>line.startsWith("Assent SES outcome: "));
+    for(const {id,status,recipient} of operatorOutcomes){
+      const match=events.filter(line=>line.includes(`"invitationId":"${id}"`)&&line.includes(`"status":"${status}"`));
+      assert.equal(match.length,1,`Operator logs must include one ${status} outcome for the invitation`);
+      assert.ok(events.every(event=>!event.includes(recipient)));
+    }
+  }
   await captureMail(browser,payloads,origin);
   for(const {label,context} of recordings){
     const video=context.pages()[0]?.video();

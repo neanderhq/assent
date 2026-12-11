@@ -3,4 +3,6 @@ export async function register() {
 
   const { startReadiness } = await import("./server/readiness");
   startReadiness();
+  const { startAccountMailSchedule } = await import("./server/account-mail-schedule");
+  await startAccountMailSchedule();
 }

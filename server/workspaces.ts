@@ -2,9 +2,9 @@ import { createHash, randomBytes, randomUUID } from "node:crypto";
 import type { PoolClient } from "pg";
 import type { z } from "zod";
 import { appOrigin } from "./config";
-import { database, transaction } from "./db";
+import { database, takeBudget, transaction } from "./db";
 import { AppError, conflict, missing } from "./errors";
-import { queueMail } from "./mail";
+import { obsoleteMail, queueMail } from "./mail";
 import { renderMail } from "./mail-template";
 import { moneyMinor, type inviteInput, type policyInput, type workspaceInput } from "./validation";
 
@@ -75,7 +75,7 @@ export async function settings(id: string, actor: Actor) {
     readWorkspace(id),
     database().query<Member>("select id,email,name,role,active from members where workspace_id=$1 order by active desc,name", [id]),
     database().query("select id,email,role,expires_at,accepted_at,revoked_at from invites where workspace_id=$1 order by created_at desc limit 100", [id]),
-    database().query("select id,kind,recipient,status,attempts,last_error,next_at from outbox where workspace_id=$1 order by created_at desc limit 75", [id]),
+    database().query("select id,kind,recipient,status,attempts,last_error from outbox where workspace_id=$1 and kind<>'invite' order by created_at desc limit 75", [id]),
   ]);
   return { workspace, members: members.rows, invites: invites.rows, mail: mail.rows };
 }
@@ -119,6 +119,10 @@ export async function sendInvite(id: string, actor: Actor, input: z.infer<typeof
       [id,input.email],
     );
     if (existing) throw conflict("An active invitation already exists. Revoke it before sending a new one.");
+    if (!await takeBudget(db, "invite-sender:" + digest(actor.uid), 3600, 10)
+      || !await takeBudget(db, "invite-recipient:" + workspace.id + ":" + digest(input.email.toLowerCase()), 900, 1)) {
+      throw new AppError(429, "Too many invitations. Try again later.");
+    }
     const invite = randomUUID();
     const token = randomBytes(32).toString("base64url");
     const expires = new Date(Date.now() + 7 * 86400_000);
@@ -137,6 +141,7 @@ export async function revokeInvite(id: string, actor: Actor, invite: string) {
     requireRole(member, "admin");
     const result = await db.query("update invites set revoked_at=now() where id=$1 and workspace_id=$2 and accepted_at is null and revoked_at is null", [invite,workspace.id]);
     if (!result.rowCount) throw missing();
+    await obsoleteMail(db, workspace.id, "invite", invite);
     return {revoked:true};
   });
 }

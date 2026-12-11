@@ -29,3 +29,23 @@ export async function transaction<T>(
     client.release();
   }
 }
+
+export async function takeBudget(db: pg.PoolClient, key: string, seconds: number, max: number, aligned = false) {
+  const start = aligned
+    ? "date_bin(make_interval(secs => $2), transaction_timestamp(), timestamptz '2000-01-01 00:00:00 UTC')"
+    : "statement_timestamp()";
+  const expired = aligned
+    ? "auth_limits.window_start < excluded.window_start"
+    : "auth_limits.window_start <= excluded.window_start - make_interval(secs => $2)";
+  const currentWindow = aligned ? "auth_limits.window_start <= excluded.window_start" : "true";
+  const { rowCount } = await db.query(`
+    insert into auth_limits (key, window_start, attempts) values ($1, ${start}, 1)
+    on conflict (key) do update set
+      attempts = case when ${expired}
+        then 1 else auth_limits.attempts + 1 end,
+      window_start = case when ${expired}
+        then excluded.window_start else auth_limits.window_start end
+    where ${currentWindow} and (auth_limits.attempts < $3 or ${expired})
+  `, [key, seconds, max]);
+  return rowCount === 1;
+}
