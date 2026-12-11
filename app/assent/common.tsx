@@ -1,12 +1,12 @@
 "use client";
 
+import Image from "next/image";
 import { useCallback, useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert";
 import { Button } from "@/components/ui/button";
 import { Field, FieldDescription, FieldLabel } from "@/components/ui/field";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { ListChecks } from "lucide-react";
 
 // Rebuild the view after account, workspace, or current-revision changes.
 export function navigateFresh(path: string) {
@@ -79,7 +79,7 @@ export function Choice({id,label,value,onChange,options,placeholder,required = f
 }
 
 export function Brand() {
-  return <span className="assent-brand"><span className="assent-mark"><ListChecks size={20} aria-hidden="true"/></span><span>Assent</span></span>;
+  return <span className="assent-brand"><Image className="assent-mark" src="/assent-logo.png" alt="" aria-hidden="true" width={36} height={36}/><span>Assent</span></span>;
 }
 
 export function AuthSurface({title,description,children}:{title:string;description?:string;children:ReactNode}) {

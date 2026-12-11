@@ -168,7 +168,7 @@
 }
 .assent-auth-inner { width: min(100%, 400px); }
 .assent-brand { display: inline-flex; gap: 10px; align-items: center; margin-bottom: 26px; font-weight: 700; font-size: 19px; letter-spacing: -0.03em; }
-.assent-mark { width: 36px; height: 36px; display: grid; place-items: center; background: var(--primary); color: var(--primary-foreground); border-radius: var(--radius); }
+.assent-mark { width: 36px; height: 36px; flex-shrink: 0; }
 .assent-auth-links { display: flex; flex-wrap: wrap; gap: 10px; margin-top: 14px; }
 .assent-auth-links button { padding-inline: 0; margin-right: 8px; }
 .assent-auth [data-slot=button], .assent-auth [data-slot=input] { min-height: 44px; }
