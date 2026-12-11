@@ -204,7 +204,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,invokeMailS
     for(const page of [admin,employee,manager,finance,outsider]) clocks.set(page,page.__assentStart);
     const setupStart=mark(admin,true);
     await admin.goto(origin);
-    await expect(admin.getByRole("heading",{name:"Sign in to Assent"})).toBeVisible();
+    await expect(admin.getByRole("heading",{name:"Welcome back"})).toBeVisible();
     await screenshot(admin,"entry");
     await pauseRecording();
     await inspectUI(admin,"entry","anonymous");
