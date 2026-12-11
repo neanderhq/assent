@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { setImmediate } from "node:timers/promises";
 import { SESv2Client } from "@aws-sdk/client-sesv2";
 import pg from "pg";
+import { mockMailClaims } from "./mail-claims.mjs";
 
 const server = new URL("../server/", import.meta.url).href;
 const tsImports = registerHooks({
@@ -397,50 +398,6 @@ async function queueFixtureMail(jobs, kind, relatedId, { status = "queued", revi
   });
 }
 
-function mockMailClaims(t, jobs, eligible) {
-  const locked = new Set();
-  t.mock.method(pg.Pool.prototype, "connect", async () => {
-    let selected;
-    return {
-      release() { if (selected) locked.delete(selected.id); },
-      async query(sql, parameters) {
-        if (sql === "begin" || sql === "commit" || sql === "rollback") return {};
-        if (sql.startsWith("select id, kind, recipient, workspace_id,")) {
-          assert.match(sql, /for update skip locked/);
-          const allowed = eligible(sql);
-          selected = jobs.find((job) => !locked.has(job.id) && ["queued", "retry"].includes(job.status) && allowed(job));
-          if (!selected) return { rows: [] };
-          locked.add(selected.id);
-          return { rows: [{...selected,workspace_id:workspace,budget:"workspace"}] };
-        }
-        if (sql === "savepoint dispatch_budget") return {};
-        if (sql.includes("insert into auth_limits")) {
-          assert.ok(selected, "Only a selected delivery consumes dispatch budget");
-          if (selected.kind === "invite" && parameters[0].startsWith("invite-delivery:")) {
-            assert.deepEqual(parameters.slice(1),[900,1]);
-            return { rowCount: 1 };
-          }
-          if (parameters[0].startsWith("mail-dispatch:workspace:")) {
-            assert.deepEqual(parameters,["mail-dispatch:workspace:"+workspace,60,selected.kind === "invite" ? 12 : 8]);
-            return { rowCount: 1 };
-          }
-          if (parameters[0] === "mail-dispatch:workspace") {
-            assert.deepEqual(parameters,["mail-dispatch:workspace",60,selected.kind === "invite" ? 18 : 12]);
-            return { rowCount: 1 };
-          }
-          assert.deepEqual(parameters, ["mail-dispatch:total", 60, 30]);
-          return { rowCount: 1 };
-        }
-        assert.match(sql, /^update outbox set status='sending'/);
-        assert.equal(parameters[0], selected.id);
-        selected.status = "sending";
-        selected.attempts++;
-        return { rows: [{ ...selected }] };
-      },
-    };
-  });
-}
-
 test("concurrent drains skip newly accepted invitations and a later drain clears their payloads", async (t) => {
   mockMailEnvironment(t);
   mockEnvironment(t, { ASSENT_OUTBOX_SECRET: outboxSecret });
@@ -460,7 +417,7 @@ test("concurrent drains skip newly accepted invitations and a later drain clears
     claims++;
     assert.match(sql, inviteEligibility);
     return (job) => !acceptedInvites.has(job.relatedId);
-  });
+  }, { workspace, scheduled: true });
   t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
     if (sql.startsWith("update outbox set status='unknown'")) return { rows: [] };
     if (sql.startsWith("update outbox job set status='obsolete'")) {
@@ -541,7 +498,7 @@ test("review mail that becomes ineligible after cleanup is skipped at claim and 
     assert.ok(sql.replace(/\s+/g, " ").includes(`and ${reviewEligibility} and `),
       "claim must enforce the complete review eligibility predicate");
     return eligible;
-  });
+  }, { workspace });
   t.mock.method(pg.Pool.prototype, "query", async (sql, parameters) => {
     if (sql.startsWith("update outbox set status='unknown'")) return { rows: [] };
     const statement = sql.replace(/\s+/g, " ");

@@ -58,7 +58,6 @@ export async function GET(req: NextRequest, context: Context) {
     if (!page) {
       const member = await membership(id,actor);
       const [workspace, requests] = await Promise.all([readWorkspace(id),purchases(id,actor)]);
-      await processMail(id, undefined, 1);
       return result({name:workspace.name,poAuthority:workspace.po_authority,member,requests});
     }
     if (page === "settings" && !item) return result(await settings(id,actor));
