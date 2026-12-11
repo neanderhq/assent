@@ -85,10 +85,13 @@ export function Brand() {
 export function AuthSurface({title,description,children}:{title:string;description?:string;children:ReactNode}) {
   return <main className="assent-auth">
     <div className="assent-auth-inner">
-      <Brand/>
-      <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
-      {description && <p className="text-muted-foreground">{description}</p>}
-      <div className="mt-6">{children}</div>
+      <div className="assent-auth-brand"><Brand/></div>
+      <div className="assent-auth-card">
+        <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
+        {description && <p className="assent-auth-description text-muted-foreground">{description}</p>}
+        <div className="assent-auth-body">{children}</div>
+      </div>
+      <p className="assent-auth-footer">Purchase requests and approvals in one place.</p>
     </div>
   </main>;
 }

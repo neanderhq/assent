@@ -17,9 +17,9 @@ export function AccountEntry({returnTo,invite=false,initialMode="signin"}:{retur
   const [verification,setVerification] = useState("");
   const [reset,setReset] = useState(false);
   const submit = useSubmit();
-  const titles = {signin:invite ? "Sign in to join your workspace" : "Sign in to Assent",signup:"Create your account",forgot:"Reset your password",verify:"Check your email"};
+  const titles = {signin:invite ? "Sign in to join your workspace" : "Welcome back",signup:"Create your account",forgot:"Reset your password",verify:"Check your email"};
   const subtitles = {
-    signin:"Manage purchase requests and approvals in one place.",
+    signin:"Sign in to manage purchase requests and approvals.",
     signup:invite ? "Use the email address that received your invitation." : "Use your work email to create or join a workspace.",
     forgot:"Enter your work email and we’ll send reset instructions if the account exists.",
     verify:verification || "Verify your address before you can create or join a workspace.",
@@ -48,19 +48,19 @@ export function AccountEntry({returnTo,invite=false,initialMode="signin"}:{retur
     });
   }
   return <AuthSurface title={titles[mode]} description={subtitles[mode]}>
-    <form className="space-y-4" onSubmit={send}>
+    <form className="assent-auth-form" onSubmit={send}>
       {mode !== "verify" && !reset && <TextField id="email" label="Work email" type="email" autoComplete="email" value={email} onChange={(event)=>setEmail(event.target.value)} required/>}
       {(mode === "signin" || mode === "signup") && <TextField id="password" label="Password" type="password" value={password}
         autoComplete={mode === "signup" ? "new-password" : "current-password"} minLength={mode === "signup" ? 8 : 1}
         hint={mode === "signup" ? "Use at least 8 characters." : undefined} onChange={(event)=>setPassword(event.target.value)} required/>}
       <Message error={submit.error} notice={reset ? "If this account exists, a reset email has been requested." : undefined}/>
-      {!reset && <Button type="submit" className="w-full" disabled={submit.busy}>
+      {!reset && <Button type="submit" size="lg" className="assent-auth-submit" disabled={submit.busy}>
         {submit.busy ? "Please wait…" : {signin:"Sign in",signup:"Create account",forgot:"Request reset",verify:"Resend verification"}[mode]}
       </Button>}
     </form>
     <div className="assent-auth-links">
-      {mode === "signin" && <><Button variant="link" onClick={()=>change("signup")}>Create account</Button><Button variant="link" onClick={()=>change("forgot")}>Forgot password?</Button></>}
-      {mode !== "signin" && <Button variant="link" onClick={()=>change("signin")}>Back to sign in</Button>}
+      {mode === "signin" && <><Button variant="secondary" size="lg" onClick={()=>change("signup")}>Create account</Button><Button variant="ghost" size="lg" onClick={()=>change("forgot")}>Forgot password?</Button></>}
+      {mode !== "signin" && <Button variant="secondary" size="lg" onClick={()=>change("signin")}>Back to sign in</Button>}
     </div>
   </AuthSurface>;
 }
