@@ -230,6 +230,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,invokeMailS
     const policyStart=mark(admin,true);
     await admin.reload();
     await expect(admin.getByText(people.manager.name,{exact:true})).toBeVisible();
+    await activate(admin.getByRole("link",{name:"Approval policy"}));
     await roleChoice(admin,"Default finance reviewer",people.finance.name);
     await admin.getByRole("checkbox",{name:"Hardware",exact:true}).check();
     await activate(admin.getByRole("button",{name:"Add currency threshold"}));
@@ -364,9 +365,10 @@ export async function approvalJourney({browser,origin,ses,db,restart,invokeMailS
     assert.equal((await post(outsider,"/invite/"+new URL(action(invites.employee)).pathname.split("/").at(-1),origin,{displayName:"Other person"})).status(),404);
     assert.equal((await post(employee,"/invite/"+new URL(action(invites.employee)).pathname.split("/").at(-1),origin,{displayName:"Repeated invite"})).status(),409);
 
+    await activate(admin.getByRole("link",{name:"Purchase order numbering"}));
     await roleChoice(admin,"Numbering authority","External accounting · CSV export");
-    await activate(admin.getByRole("button",{name:"Save approval policy"}));
-    await expect(admin.getByText("Approval policy saved.",{exact:true})).toBeVisible();
+    await activate(admin.getByRole("button",{name:"Save numbering"}));
+    await expect(admin.getByText("Numbering saved.",{exact:true})).toBeVisible();
     await employee.goto(origin+workspace);
     await enterRequest(employee,{title:"New studio router",vendor:"=HYPERLINK(\"https://example.test\")",amount:"30",category:"Hardware"});
     await activate(employee.getByRole("button",{name:"Submit for approval"}));

@@ -311,3 +311,13 @@ body .at-pack .at-workspace-rail:not(.is-collapsed) .at-workspace-rail__footer >
 body .at-pack .at-workspace-rail__workspace-trigger strong { font-weight: 600; }
 body .at-pack .at-workspace-rail__workspace-trigger .at-workspace-rail__mark { width: 28px; height: 28px; flex-basis: 28px; border-radius: 8px; }
 body .at-pack .at-workspace-rail__workspace-menu { top: 50px; }
+
+.assent-settings { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 28px; align-items: start; }
+.assent-settings > nav { display: grid; gap: 4px; position: sticky; top: 20px; }
+.assent-settings > nav a { display: flex; align-items: center; min-height: 36px; padding: 8px 12px; border-radius: 8px; color: var(--muted-foreground); font-size: 14px; font-weight: 500; line-height: 20px; }
+.assent-settings > nav a:is(:hover, [aria-current=page]) { background: var(--muted); color: var(--foreground); }
+@media (max-width: 1000px) {
+  .assent-settings { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .assent-settings > nav { position: static; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+  .assent-settings > nav a { min-height: 44px; }
+}

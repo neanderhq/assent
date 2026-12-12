@@ -130,7 +130,6 @@ function WorkspaceApp({id,stage,request,session}:{id:string;stage:Stage;request?
   };
   return <WorkspaceFocus key={id+":"+stage+":"+request}><AttioFramework initialPage={initialPage} model={model} actions={{
     switchWorkspace:(next)=>navigateFresh("/workspaces/"+next),
-    openInviteMembers:member.role==="admin" ? ()=>navigateFresh(path+"/settings") : undefined,
     recordAction:(_object,record,action)=>{
       if (action==="custom:open-request") navigateFresh(path+"/requests/"+record);
     },
