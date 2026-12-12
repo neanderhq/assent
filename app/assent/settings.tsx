@@ -184,6 +184,5 @@ function SettingsSection({path,section}:{path:string;section:typeof sections[num
     {section==="people" ? <Team {...props}/> :
       section==="email" ? <Notifications {...props}/> :
       <Policy path={path} settings={query.value} numbering={section==="numbering"}/>}
-    <AttioInline><Button variant="outline" asChild><Link href={path}>Back to requests</Link></Button></AttioInline>
   </AttioStack>;
 }
