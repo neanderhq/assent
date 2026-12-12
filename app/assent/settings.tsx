@@ -165,6 +165,7 @@ export function SettingsPage({path}:{path:string}){
   const requested = useSearchParams().get("section");
   const section = sections.find(([id])=>id===requested)?.[0] ?? "people";
   return <div className="assent-settings">
+    <h1 className="sr-only">Workspace settings</h1>
     <nav aria-label="Settings navigation">
       {sections.map(([id,label])=><Link key={id} aria-current={section===id ? "page" : undefined}
         href={path+"/settings"+(id==="people" ? "" : "?section="+id)}>{label}</Link>)}

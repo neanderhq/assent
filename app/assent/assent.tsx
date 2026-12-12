@@ -99,8 +99,8 @@ function WorkspaceApp({id,stage,request,session}:{id:string;stage:Stage;request?
     width:"default",content:<PurchaseForm workspace={id}/>,
   }];
   if (member.role==="admin") pages.push({
-    id:"workspace-settings",label:"Workspace settings",icon:"settings",title:"Workspace settings",
-    description:"Manage your team, approval rules and purchase order numbering.",content:<SettingsPage path={path}/>,
+    id:"workspace-settings",label:"Workspace settings",icon:"settings",
+    content:<SettingsPage path={path}/>,
   });
   if (member.role==="finance") pages.push({
     id:"finance",label:"Finance summary",icon:"chart",title:"Finance summary",
