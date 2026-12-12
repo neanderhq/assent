@@ -176,6 +176,9 @@
 .assent-auth-card { min-width: 0; padding: 32px; background: #fff; border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.04); }
 .assent-auth-description { margin-top: 10px; font-size: 14px; line-height: 1.6; }
 .assent-auth-body { margin-top: 28px; }
+.assent-auth-card[data-compact] { padding: 24px; text-align: center; }
+.assent-auth-card[data-compact] .assent-auth-description { margin-top: 4px; overflow-wrap: anywhere; }
+.assent-auth-card[data-compact] .assent-auth-body { margin-top: 20px; }
 .assent-auth-form { display: grid; gap: 20px; }
 .assent-auth-form [data-slot=button], .assent-auth-links [data-slot=button] { width: 100%; }
 .assent-auth-submit { background: #171717; color: #fff; }
@@ -303,6 +306,18 @@ body .at-pack .at-workspace-rail__workspace-row,
 body .at-pack .at-workspace-rail__workspace-trigger--collapsed,
 body .at-pack .at-main-head { height: 56px; min-height: 56px; }
 body .at-pack .at-workspace-rail__workspace-trigger { height: 100%; gap: 8px; }
+body .at-pack .at-workspace-rail__workspace-row .at-workspace-rail__workspace-trigger { justify-content: flex-start; padding-left: 11px; gap: 4px; }
+body .at-pack .at-workspace-rail:not(.is-collapsed) .at-workspace-rail__footer > button { justify-content: flex-start; padding-left: 18px; }
 body .at-pack .at-workspace-rail__workspace-trigger strong { font-weight: 600; }
 body .at-pack .at-workspace-rail__workspace-trigger .at-workspace-rail__mark { width: 28px; height: 28px; flex-basis: 28px; border-radius: 8px; }
 body .at-pack .at-workspace-rail__workspace-menu { top: 50px; }
+
+.assent-settings { display: grid; grid-template-columns: 224px minmax(0, 1fr); gap: 28px; align-items: start; }
+.assent-settings > nav { display: grid; gap: 4px; position: sticky; top: 20px; }
+.assent-settings > nav a { display: flex; align-items: center; min-height: 36px; padding: 8px 12px; border-radius: 8px; color: var(--muted-foreground); font-size: 14px; font-weight: 500; line-height: 20px; }
+.assent-settings > nav a:is(:hover, [aria-current=page]) { background: var(--muted); color: var(--foreground); }
+@media (max-width: 1000px) {
+  .assent-settings { grid-template-columns: minmax(0, 1fr); gap: 20px; }
+  .assent-settings > nav { position: static; grid-template-columns: repeat(2, minmax(0, 1fr)); padding-bottom: 8px; border-bottom: 1px solid var(--border); }
+  .assent-settings > nav a { min-height: 44px; }
+}

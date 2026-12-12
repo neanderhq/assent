@@ -82,11 +82,11 @@ export function Brand() {
   return <span className="assent-brand"><Image className="assent-mark" src="/assent-logo.png" alt="" aria-hidden="true" width={36} height={36}/><span>Assent</span></span>;
 }
 
-export function AuthSurface({title,description,children}:{title:string;description?:string;children:ReactNode}) {
+export function AuthSurface({title,description,compact,children}:{title:string;compact?:boolean;description?:string;children:ReactNode}) {
   return <main className="assent-auth">
     <div className="assent-auth-inner">
       <div className="assent-auth-brand"><Brand/></div>
-      <div className="assent-auth-card">
+      <div className="assent-auth-card" data-compact={compact || undefined}>
         <h1 className="text-2xl font-semibold tracking-tight">{title}</h1>
         {description && <p className="assent-auth-description text-muted-foreground">{description}</p>}
         <div className="assent-auth-body">{children}</div>

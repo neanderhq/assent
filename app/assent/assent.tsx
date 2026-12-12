@@ -99,8 +99,8 @@ function WorkspaceApp({id,stage,request,session}:{id:string;stage:Stage;request?
     width:"default",content:<PurchaseForm workspace={id}/>,
   }];
   if (member.role==="admin") pages.push({
-    id:"workspace-settings",label:"Workspace settings",icon:"settings",title:"Workspace settings",
-    description:"Manage your team, approval rules and purchase order numbering.",content:<SettingsPage path={path}/>,
+    id:"workspace-settings",label:"Workspace settings",icon:"settings",
+    content:<SettingsPage path={path}/>,
   });
   if (member.role==="finance") pages.push({
     id:"finance",label:"Finance summary",icon:"chart",title:"Finance summary",
@@ -130,7 +130,6 @@ function WorkspaceApp({id,stage,request,session}:{id:string;stage:Stage;request?
   };
   return <WorkspaceFocus key={id+":"+stage+":"+request}><AttioFramework initialPage={initialPage} model={model} actions={{
     switchWorkspace:(next)=>navigateFresh("/workspaces/"+next),
-    openInviteMembers:member.role==="admin" ? ()=>navigateFresh(path+"/settings") : undefined,
     recordAction:(_object,record,action)=>{
       if (action==="custom:open-request") navigateFresh(path+"/requests/"+record);
     },

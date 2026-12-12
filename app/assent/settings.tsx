@@ -1,5 +1,6 @@
 "use client";
 
+import { useSearchParams } from "next/navigation";
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
@@ -19,7 +20,7 @@ type Settings = {
 const capitalized = (value:string) => value.charAt(0).toUpperCase()+value.slice(1);
 const noReviewer = "no-reviewer";
 
-function Policy({settings,path}:{settings:Settings;path:string}) {
+function Policy({settings,path,numbering}:{settings:Settings;path:string;numbering:boolean}) {
   const {workspace,members} = settings;
   const submit = useSubmit();
   const [poAuthority,setPoAuthority] = useState<string>(workspace.po_authority);
@@ -37,11 +38,11 @@ function Policy({settings,path}:{settings:Settings;path:string}) {
         financeThresholds:thresholds.map(({currency,amount})=>({currency,amount})),
         departmentReviewers:departments.map(({department,reviewer})=>({department,reviewer})),
       });
-    },"Approval policy saved.");
+    },numbering ? "Numbering saved." : "Approval policy saved.");
   }
   return <form onSubmit={save}>
     <AttioStack gap={5}>
-      <AttioSection title="Approval policy" description="Finance categories and currency thresholds take priority. Other requests go to the department manager or the default finance reviewer.">
+      {!numbering ? <AttioSection title="Approval policy" description="Finance categories and currency thresholds take priority. Other requests go to the department manager or the default finance reviewer.">
         <AttioCard padding={5}><AttioStack gap={4}>
           <Choice id="finance-reviewer" label="Default finance reviewer" value={financeReviewer} onChange={setFinanceReviewer}
             options={[{value:noReviewer,label:"No default reviewer"},...finance]}/>
@@ -76,13 +77,13 @@ function Policy({settings,path}:{settings:Settings;path:string}) {
             </AttioStack>
           </section>
         </AttioStack></AttioCard>
-      </AttioSection>
+      </AttioSection> :
       <AttioSection title="Purchase order numbering" description="Choose where new purchase order numbers are assigned. Existing Assent purchase orders stay available for download.">
         <AttioCard><Choice id="numbering-authority" label="Numbering authority" value={poAuthority} onChange={setPoAuthority}
           options={[{value:"assent",label:"Assent · create and download PDF"},{value:"external",label:"External accounting · CSV export"}]}/></AttioCard>
-      </AttioSection>
+      </AttioSection>}
       <Message error={submit.error} notice={submit.notice}/>
-      <AttioInline><Button type="submit" disabled={submit.busy}>{submit.busy ? "Saving…" : "Save approval policy"}</Button></AttioInline>
+      <AttioInline><Button type="submit" disabled={submit.busy}>{submit.busy ? "Saving…" : numbering ? "Save numbering" : "Save approval policy"}</Button></AttioInline>
     </AttioStack>
   </form>;
 }
@@ -153,13 +154,35 @@ function Notifications({settings,path,reload}:{settings:Settings;path:string;rel
   </AttioSection>;
 }
 
+const sections = [
+  ["people","People and invitations"],
+  ["approval","Approval policy"],
+  ["numbering","Purchase order numbering"],
+  ["email","Email activity"],
+] as const;
+
 export function SettingsPage({path}:{path:string}){
+  const requested = useSearchParams().get("section");
+  const section = sections.find(([id])=>id===requested)?.[0] ?? "people";
+  return <div className="assent-settings">
+    <h1 className="sr-only">Workspace settings</h1>
+    <nav aria-label="Settings navigation">
+      {sections.map(([id,label])=><Link key={id} aria-current={section===id ? "page" : undefined}
+        href={path+"/settings"+(id==="people" ? "" : "?section="+id)}>{label}</Link>)}
+    </nav>
+    <div className="min-w-0">
+      <SettingsSection key={section} section={section} path={path}/>
+    </div>
+  </div>;
+}
+
+function SettingsSection({path,section}:{path:string;section:typeof sections[number][0]}){
   const query = useLoad<Settings>(path+"/settings");
   if (!query.value) return <RetryState error={query.error} retry={query.reload}/>;
-  return <AttioStack gap={8}>
-    <Team path={path} settings={query.value} reload={query.reload}/>
-    <Policy path={path} settings={query.value}/>
-    <Notifications path={path} settings={query.value} reload={query.reload}/>
-    <AttioInline><Button variant="outline" asChild><Link href={path}>Back to requests</Link></Button></AttioInline>
+  const props = {path,settings:query.value,reload:query.reload};
+  return <AttioStack gap={6}>
+    {section==="people" ? <Team {...props}/> :
+      section==="email" ? <Notifications {...props}/> :
+      <Policy path={path} settings={query.value} numbering={section==="numbering"}/>}
   </AttioStack>;
 }
