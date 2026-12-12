@@ -3,6 +3,7 @@
   "name": "Assent",
   "lifecycle": "in_development",
   "initialRepositoryVisibility": "private",
-  "deliveryAccepted": false,
-  "publicReleaseApproved": false
+  "deliveryAccepted": true,
+  "publicReleaseApproved": true,
+  "acceptanceReference": "Clone Lab rollout: owner accepted delivery and approved MIT public source release"
 }
