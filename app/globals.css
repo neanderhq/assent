@@ -306,6 +306,8 @@ body .at-pack .at-workspace-rail__workspace-row,
 body .at-pack .at-workspace-rail__workspace-trigger--collapsed,
 body .at-pack .at-main-head { height: 56px; min-height: 56px; }
 body .at-pack .at-workspace-rail__workspace-trigger { height: 100%; gap: 8px; }
+body .at-pack .at-workspace-rail__workspace-row .at-workspace-rail__workspace-trigger { justify-content: flex-start; padding-left: 11px; gap: 4px; }
+body .at-pack .at-workspace-rail:not(.is-collapsed) .at-workspace-rail__footer > button { justify-content: flex-start; padding-left: 18px; }
 body .at-pack .at-workspace-rail__workspace-trigger strong { font-weight: 600; }
 body .at-pack .at-workspace-rail__workspace-trigger .at-workspace-rail__mark { width: 28px; height: 28px; flex-basis: 28px; border-radius: 8px; }
 body .at-pack .at-workspace-rail__workspace-menu { top: 50px; }

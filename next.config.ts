@@ -2,6 +2,7 @@ import type { NextConfig } from "next";
 
 const config: NextConfig = {
   output: "standalone",
+  devIndicators: { position: "bottom-right" },
   poweredByHeader: false,
   outputFileTracingIncludes: { "/api/app/**": ["./server/fonts/**"] },
   serverExternalPackages: ["pdfkit","pg","firebase-admin","@google-cloud/storage","@aws-sdk/client-sesv2"],
