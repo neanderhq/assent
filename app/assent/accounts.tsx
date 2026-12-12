@@ -3,7 +3,6 @@
 import Link from "next/link";
 import { useState, type FormEvent } from "react";
 import { Button } from "@/components/ui/button";
-import { Card, CardContent } from "@/components/ui/card";
 import { ArrowRight, Plus } from "lucide-react";
 import { api, AuthSurface, dataFrom, Message, navigateFresh, TextField, useSubmit } from "./common";
 
@@ -100,7 +99,7 @@ export function Workspaces({session}:{session:Session}) {
   const [creating,setCreating] = useState(!session.workspaces.length);
   const [intent] = useState(()=>crypto.randomUUID());
   const submit = useSubmit();
-  return <AuthSurface title={creating ? "Create a workspace" : "Your workspaces"}
+  return <AuthSurface compact={!creating} title={creating ? "Create a workspace" : "Your workspaces"}
     description={creating ? "Set up a place for your team to request and review purchases." : session.email ?? undefined}>
     {creating ? <form className="space-y-4" onSubmit={(event)=>{
       const form = dataFrom(event);
@@ -114,13 +113,13 @@ export function Workspaces({session}:{session:Session}) {
       <Message error={submit.error}/>
       <Button type="submit" disabled={submit.busy}>{submit.busy ? "Creating…" : "Create workspace"}</Button>
       {!!session.workspaces.length && <Button variant="link" onClick={()=>setCreating(false)}>Back to workspaces</Button>}
-    </form> : <div className="space-y-3">
-      {session.workspaces.map((space) => <Card key={space.id}><CardContent><Link className="flex min-h-11 items-center justify-between gap-3 font-medium" href={"/workspaces/"+space.id}>
-        <span className="break-all">{space.name} <span className="ml-2 text-muted-foreground capitalize">{space.role}</span></span><ArrowRight size={16} aria-hidden="true"/>
-      </Link></CardContent></Card>)}
-      <Button type="button" variant="outline" onClick={()=>setCreating(true)}><Plus aria-hidden="true"/>New workspace</Button>
+    </form> : <div className="space-y-2">
+      {session.workspaces.map((space) => <Link key={space.id} className="relative flex min-h-11 items-center justify-center rounded-lg border px-10 py-2 font-medium shadow-xs hover:bg-muted" href={"/workspaces/"+space.id}>
+        <span className="break-all">{space.name} <span className="ml-2 text-muted-foreground capitalize">{space.role}</span></span><ArrowRight className="absolute right-4" size={16} aria-hidden="true"/>
+      </Link>)}
+      <Button className="w-full" type="button" variant="outline" onClick={()=>setCreating(true)}><Plus aria-hidden="true"/>New workspace</Button>
     </div>}
-    <Button className="mt-4" variant="ghost" disabled={submit.busy} onClick={()=>void submit.run(async()=>{
+    <Button className="mx-auto mt-2 flex" variant="ghost" disabled={submit.busy} onClick={()=>void submit.run(async()=>{
       await api("/auth/signout",{}); navigateFresh("/");
     })}>Sign out</Button>
   </AuthSurface>;

@@ -176,6 +176,9 @@
 .assent-auth-card { min-width: 0; padding: 32px; background: #fff; border: 1px solid var(--border); border-radius: 16px; box-shadow: 0 1px 2px rgb(0 0 0 / 0.04); }
 .assent-auth-description { margin-top: 10px; font-size: 14px; line-height: 1.6; }
 .assent-auth-body { margin-top: 28px; }
+.assent-auth-card[data-compact] { padding: 24px; text-align: center; }
+.assent-auth-card[data-compact] .assent-auth-description { margin-top: 4px; overflow-wrap: anywhere; }
+.assent-auth-card[data-compact] .assent-auth-body { margin-top: 20px; }
 .assent-auth-form { display: grid; gap: 20px; }
 .assent-auth-form [data-slot=button], .assent-auth-links [data-slot=button] { width: 100%; }
 .assent-auth-submit { background: #171717; color: #fff; }
