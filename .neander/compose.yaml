@@ -36,6 +36,11 @@ x-neander:
       source: provisioned
       provider: IdentityPlatform
     - service: web
+      name: NEANDER_AUTH_CREDENTIAL_MODE
+      required: false
+      source: provisioned
+      provider: IdentityPlatform
+    - service: web
       name: DATABASE_URL
       required: true
       source: provisioned

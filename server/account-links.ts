@@ -76,7 +76,8 @@ export async function accountActionCode(purpose: "verify" | "reset", email: stri
   try {
     const url = endpoint();
     let headers: Headers;
-    if (new URL(url).origin === process.env.NEANDER_PUBLISHED_RUNTIME_URL) {
+    if (process.env.NEANDER_AUTH_CREDENTIAL_MODE === "app-pass") {
+      if (new URL(url).origin !== process.env.NEANDER_PUBLISHED_RUNTIME_URL) throw invalid();
       const keyFile = process.env.NEANDER_STARTING_KEY_FILE;
       if (!keyFile) throw invalid();
       const key = (await readFile(keyFile, "utf8")).trim();
