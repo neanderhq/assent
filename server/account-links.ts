@@ -75,7 +75,17 @@ function workloadHeaders(audience: string) {
 export async function accountActionCode(purpose: "verify" | "reset", email: string) {
   try {
     const url = endpoint();
-    const headers = new Headers(await workloadHeaders(url));
+    let headers: Headers;
+    if (process.env.NEANDER_AUTH_CREDENTIAL_MODE === "app-pass") {
+      if (new URL(url).origin !== process.env.NEANDER_PUBLISHED_RUNTIME_URL) throw invalid();
+      const keyFile = process.env.NEANDER_STARTING_KEY_FILE;
+      if (!keyFile) throw invalid();
+      const key = (await readFile(keyFile, "utf8")).trim();
+      if (!/^[A-Za-z0-9_-]{43}$/.test(key)) throw invalid();
+      headers = new Headers({ authorization: `Bearer ${key}` });
+    } else {
+      headers = new Headers(await workloadHeaders(url));
+    }
     headers.set("Content-Type", "application/json");
     const response = await fetch(url, {
       method: "POST", headers, body: JSON.stringify({purpose, email}),
