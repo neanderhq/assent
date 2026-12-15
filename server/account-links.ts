@@ -1,5 +1,6 @@
 import { Compute, ExternalAccountClient, GoogleAuth, IdTokenClient, Impersonated } from "google-auth-library";
 import { readFile } from "node:fs/promises";
+import { createRequire } from "node:module";
 import { AppError } from "./errors";
 
 const cloudScope = "https://www.googleapis.com/auth/cloud-platform";
@@ -74,6 +75,13 @@ function workloadHeaders(audience: string) {
 
 export async function accountActionCode(purpose: "verify" | "reset", email: string) {
   try {
+    const previewHelper = process.env.NEANDER_PREVIEW_ACCOUNT_LINK_HELPER;
+    if (previewHelper) {
+      const { requestPreviewAccountLink } = createRequire(previewHelper)(previewHelper) as {
+        requestPreviewAccountLink(purpose: "verify" | "reset", email: string): Promise<string | null>;
+      };
+      return await requestPreviewAccountLink(purpose, email);
+    }
     const url = endpoint();
     let headers: Headers;
     if (process.env.NEANDER_AUTH_CREDENTIAL_MODE === "app-pass") {
