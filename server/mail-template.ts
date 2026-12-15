@@ -15,7 +15,7 @@ export function renderMail(kind: MailKind, actionUrl: string, workspaceName?: st
   const body = {
     invite: "You’ve been invited to join " + (workspaceName ?? "an Assent workspace") + ". Use this email address to sign in or create an account. The invitation expires in 7 days.",
     review: "A purchase request is assigned to you. Open Assent to review the current request and record your decision.",
-    verify: "Confirm this email address to create or join a workspace. After verification, return to Assent and sign in.",
+    verify: "Use this one-time link to confirm your email address and choose your Assent password. If you did not request an account, you can ignore this email.",
     reset: "Use this one-time link to choose a new password. If you did not request a reset, you can ignore this email.",
   }[kind];
   const button = {

@@ -88,11 +88,11 @@ const verificationSubject = /^Verify your Assent email address$/;
 const isVerification = url => url.searchParams.get('mode') === 'verifyEmail' && url.searchParams.has('code');
 async function enroll(box) {
   const credentials = { email: box.address, password: 'Assent-cert-' + randomUUID() };
-  await post('/auth/signup', credentials);
+  await post('/auth/signup', { email: credentials.email });
   const message = await waitForMail(box, verificationSubject, text =>
     findLink(text, verificationPath, isVerification));
   const link = findLink(message.text, verificationPath, isVerification);
-  await post('/auth/action', { mode: 'verifyEmail', code: link.searchParams.get('code') });
+  await post('/auth/action', { mode: 'verifyEmail', code: link.searchParams.get('code'), password: credentials.password });
   const session = await post('/auth/signin', credentials);
   assert.equal((await session.json()).verified, true, 'Redeemed verification enables sign-in');
   const cookies = session.headers.getSetCookie().map(value => value.split(';', 1)[0]);
@@ -111,7 +111,7 @@ const overflow = await withInboxes(5, async boxes => {
   if (second < 2 || second > 5) await pause(((62 - second) % 60) * 1_000);
   const minute = Math.floor(Date.now() / 60_000);
   for (const box of boxes) {
-    const signup = await (await post('/auth/signup', { email: box.address, password: 'Assent-cert-' + randomUUID() })).json();
+    const signup = await (await post('/auth/signup', { email: box.address })).json();
     assert.deepEqual(signup, { verified: false, queued: true }, 'Each new person is asked to verify');
   }
   assert.equal(Math.floor((Date.now() + 3_000) / 60_000), minute, 'The five sign-ups share one budget minute');

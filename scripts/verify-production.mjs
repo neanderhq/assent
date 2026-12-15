@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { once } from "node:events";
 import { mkdir, writeFile, mkdtemp, rm, access } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -123,7 +123,7 @@ async function verifyCredentialRecovery() {
   const password="Fictional credential recovery ABC1!";
   const accountRequest=(action)=>fetch(origin+"/api/app/auth/"+action,{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({email,password}),
+    body:JSON.stringify({email}),
   });
   const outbox=()=>db.query("select kind,status from outbox where recipient=$1",[email]);
   identity.setMetadataDenied(true);
@@ -175,8 +175,14 @@ async function verifyCredentialRecovery() {
   const verificationCode=new URL(verificationLink).searchParams.get("code");
   assert.equal((await fetch(origin+"/api/app/auth/action",{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({mode:"verifyEmail",code:verificationCode}),
+    body:JSON.stringify({mode:"verifyEmail",code:verificationCode,password}),
   })).status,200);
+  const verifiedSignIn=await fetch(origin+"/api/app/auth/signin",{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
+    body:JSON.stringify({email,password}),
+  });
+  assert.equal(verifiedSignIn.status,200);
+  assert.equal((await verifiedSignIn.json()).verified,true);
 
   await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
   const firstReset = await accountRequest("forgot");
@@ -206,7 +212,7 @@ async function verifyCredentialRecovery() {
   const verificationRecipient="verification-under-reset-cap@example.test";
   assert.equal((await fetch(origin+"/api/app/auth/signup",{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({email:verificationRecipient,password}),
+    body:JSON.stringify({email:verificationRecipient}),
   })).status,200);
   assert.equal((await accountRequest("forgot")).status,200);
   const secondReset=async()=>(await resetJobs()).rows.find(row=>row.id!==deferred.id);
@@ -241,7 +247,7 @@ async function verifyCredentialRecovery() {
     on conflict (key) do update set window_start=excluded.window_start,attempts=excluded.attempts`,[resetPriorityKey]);
   const verifyCode=code=>fetch(origin+"/api/app/auth/action",{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({mode:"verifyEmail",code}),
+    body:JSON.stringify({mode:"verifyEmail",code,password}),
   });
   const pendingStatus=async()=>(await db.query("select verified_recovery,status from outbox where id=$1",[pendingRecovery.id])).rows[0];
   await db.query("update auth_limits set attempts=0 where key='mail-dispatch:pending-reset'");
@@ -271,7 +277,7 @@ async function verifyCredentialRecovery() {
   const deferredPromotion="verification-with-outbox-failure@assent.example";
   const fixtureAction=kind=>fetch(origin+"/api/app/auth/"+kind,{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
-    body:JSON.stringify({email:deferredPromotion,...(kind==="signup"?{password}:{})}),
+    body:JSON.stringify({email:deferredPromotion}),
   });
   assert.equal((await fixtureAction("signup")).status,200);
   const promotionMessage=await ses.mail(deferredPromotion,/Verify your Assent email address/);
@@ -294,6 +300,62 @@ async function verifyCredentialRecovery() {
   await invokeMailSchedule();
   assert.deepEqual(await checkPromotion(),{verified_recovery:true,status:"accepted"});
   await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:workspace','mail-dispatch:reset','mail-dispatch:pending-reset','mail-dispatch:verify')");
+}
+
+async function verifyEnrollment(tenantId) {
+  const email="assent-enrollment@example.test";
+  const signupPassword="Fictional signup input A1!";
+  const pendingPassword="Fictional pending fixture B2!";
+  const ownerPassword="Fictional mailbox owner C3!";
+  const post=(action,body)=>fetch(origin+"/api/app/auth/"+action,{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body),
+  });
+  // Each request is independent. The owner receives the link and submits
+  // their password without carrying a cookie from the signup client.
+  const signIn=password=>post("signin",{email,password});
+  const signup=await post("signup",{email,password:signupPassword});
+  assert.equal(signup.status,200);
+  assert.equal(signup.headers.has("set-cookie"),false);
+  const rejected=await signIn(signupPassword);
+  assert.equal(rejected.status,401,"A password sent to signup cannot authenticate");
+  assert.equal(rejected.headers.has("set-cookie"),false);
+
+  const {initializeApp}=await import("firebase-admin/app");
+  const {getAuth}=await import("firebase-admin/auth");
+  const auth=getAuth(initializeApp({projectId:authProject},"assent-enrollment-fixture")).tenantManager().authForTenant(tenantId);
+  const {uid}=await auth.getUserByEmail(email);
+  await auth.updateUser(uid,{emailVerified:true,password:pendingPassword});
+  const pending=await signIn(pendingPassword);
+  assert.equal(pending.status,200);
+  assert.equal((await pending.json()).verified,false,"Provider verification leaves Assent enrollment pending");
+  assert.equal(pending.headers.has("set-cookie"),false);
+
+  const oldCookie=randomBytes(32).toString("base64url");
+  await db.query(`insert into sessions (token_hash,user_id,email,auth_time,expires_at)
+    values ($1,$2,$3,floor(extract(epoch from clock_timestamp())),now()+interval '1 hour')`,
+    [createHash("sha256").update(oldCookie).digest("hex"),uid,email]);
+  const session=async cookie=>(await fetch(origin+"/api/app/session",{headers:{Cookie:cookie}})).json();
+  assert.equal((await session("assent_session="+oldCookie)).email,null,"Pending identities cannot use an existing app session");
+
+  await ses.mail(email,/Verify your Assent email address/);
+  const resend=await post("resend",{email});
+  assert.equal(resend.status,200);
+  assert.deepEqual(await resend.json(),{verified:false,queued:true});
+  const nextMail=await ses.mail(email,/Verify your Assent email address/,1);
+  const link=nextMail.Content.Simple.Body.Text.Data.split(/\s+/).find(part=>part.startsWith(origin));
+  const code=new URL(link).searchParams.get("code");
+  const complete=()=>post("action",{mode:"verifyEmail",code,password:ownerPassword});
+  assert.equal((await complete()).status,200);
+  assert.equal((await complete()).status,422,"Enrollment links are single-use");
+  assert.equal((await signIn(signupPassword)).status,401);
+  assert.equal((await signIn(pendingPassword)).status,401);
+  assert.equal((await session("assent_session="+oldCookie)).email,null,"Completion invalidates prior app sessions");
+  const owner=await signIn(ownerPassword);
+  assert.equal(owner.status,200);
+  assert.equal((await owner.json()).verified,true);
+  const cookie=owner.headers.getSetCookie()[0].split(";",1)[0];
+  assert.equal((await session(cookie)).email,email);
+  await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:verify')");
 }
 
 try {
@@ -351,6 +413,8 @@ try {
   console.log("PASS: built app startup probe returned HTTP 503 before migration and HTTP 200 afterward.");
   assert.equal((await fetch(origin+"/api/missing")).status,404);
   await verifyCredentialRecovery();
+  process.env.FIREBASE_AUTH_EMULATOR_HOST="127.0.0.1:"+authPort;
+  await verifyEnrollment(tenant);
   browser=await chromium.launch({headless:true});
   const {payloads,workspace:space,admin,foreign,outsider,recordings}=await approvalJourney({browser,origin,ses,db,invokeMailSchedule,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
     await stopApp();
@@ -387,7 +451,6 @@ try {
   const databaseForSeed=databaseUrl("127.0.0.1",hostPg);
   const seed=()=>execFileSync(process.execPath,["scripts/seed.mjs"],{env:{...process.env,DATABASE_URL:databaseForSeed},stdio:"inherit"});
   seed();
-  process.env.FIREBASE_AUTH_EMULATOR_HOST="127.0.0.1:"+authPort;
   await seedFixtureIdentities(tenant);
   const gallerySession=await browser.newContext({viewport:{width:1440,height:900}});
   const gallery=await gallerySession.newPage();

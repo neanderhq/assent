@@ -4,7 +4,7 @@ Assent gives small teams one place to request and approve spending before they b
 
 ## First use
 
-1. Create an account, verify your email, and create your workspace.
+1. Request an account with your email address. Open the verification link, choose your password, then sign in and create your workspace.
 2. In **Workspace settings**, invite an employee, a manager and a finance reviewer. Each teammate signs in with the verified address that received their invitation.
 3. Assign department managers and a default finance reviewer. Set any category rules and currency-specific finance thresholds, then save the policy.
 4. Submit a purchase. Its request page shows the assigned reviewer and the routing rule.
