@@ -3,6 +3,7 @@
   "dialect": "postgresql",
   "entries": [
     {"idx": 0, "version": "7", "when": 1796185500000, "tag": "0000_assent", "breakpoints": true},
-    {"idx": 1, "version": "7", "when": 1796932800000, "tag": "0001_verified_recovery", "breakpoints": true}
+    {"idx": 1, "version": "7", "when": 1796932800000, "tag": "0001_verified_recovery", "breakpoints": true},
+    {"idx": 2, "version": "7", "when": 1797321600000, "tag": "0002_quote_reservations", "breakpoints": true}
   ]
 }
