@@ -119,8 +119,13 @@ const overflow = await withInboxes(5, async boxes => {
   for (const box of boxes) {
     delivered.push(await waitForMail(box, verificationSubject, text => findLink(text, verificationPath, isVerification)));
   }
-  // At most four could go out immediately, so the latest arrival came through the scheduled function.
-  return delivered.reduce((latest, message) => (message.createdAt > latest.createdAt ? message : latest)).id;
+  // Four go out as people sign up; the last waits for the scheduled function in a later minute.
+  const arrivals = delivered.map(message => ({ id: message.id, at: Date.parse(message.createdAt) }))
+    .sort((first, second) => first.at - second.at);
+  const nextMinute = (minute + 1) * 60_000;
+  assert.ok(arrivals.slice(0, 4).every(arrival => arrival.at < nextMinute), 'Four verification emails go out immediately');
+  assert.ok(arrivals[4].at >= nextMinute, 'The fifth verification email waits for the scheduled function');
+  return arrivals[4].id;
 });
 
 const receipt = await withSecondInbox(async reviewerBox => {
