@@ -5,6 +5,8 @@ import { mock, test } from 'node:test';
 
 const save = mock.fn(async () => {});
 const bucket = mock.fn(() => ({ file: () => ({ save }) }));
+export const quotePrefix = 'quotes/';
+export const reserveQuote = mock.fn(async () => {});
 
 export class Storage {
   bucket = bucket;
@@ -18,6 +20,7 @@ test('quote storage requires a permitted type and a matching signature', async (
     resolve(specifier, context, nextResolve) {
       if (context.parentURL === storageUrl.href) {
         if (specifier === '@google-cloud/storage') return nextResolve(import.meta.url, context);
+        if (specifier === './quote-quota') return nextResolve(import.meta.url, context);
         if (specifier === './errors') return nextResolve(`data:text/javascript,${encodeURIComponent(errors)}`, context);
       }
       return nextResolve(specifier, context);
@@ -46,6 +49,7 @@ test('quote storage requires a permitted type and a matching signature', async (
     });
     assert.equal(bucket.mock.callCount(), 0);
     assert.equal(save.mock.callCount(), 0);
+    assert.equal(reserveQuote.mock.callCount(), 0);
   }
 
   for (const [type, bytes] of [
@@ -55,7 +59,12 @@ test('quote storage requires a permitted type and a matching signature', async (
   ]) {
     const quote = await saveQuote('workspace', new File([bytes], 'quote', { type }));
     assert.equal(quote.type, type);
+    assert.deepEqual(reserveQuote.mock.calls.at(-1).arguments.slice(1), ['workspace', quote.key, bytes.length]);
     assert.equal(save.mock.calls.at(-1).arguments[1].contentType, type);
   }
+  assert.equal(save.mock.callCount(), 3);
+
+  reserveQuote.mock.mockImplementationOnce(async () => { throw new Error('fixture database unavailable'); });
+  await assert.rejects(saveQuote('workspace', new File(['%PDF-'], 'quote', {type:'application/pdf'})), {status:503});
   assert.equal(save.mock.callCount(), 3);
 });

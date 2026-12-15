@@ -13,6 +13,7 @@ import { approvalJourney } from "./approval-journey.mjs";
 import { authFixture,authProject,newFixtureTenant,seedFixtureIdentities } from "./firebase-fixture.mjs";
 import { captureMail,exerciseQueue } from "./mail-evidence.mjs";
 import { storageFixture } from "./gcs-fixture.mjs";
+import { verifyQuoteQuota } from "./quote-quota.mjs";
 import { finishUI, inspectUI } from "./ui-evidence.mjs";
 import { sesFixture } from "./ses-fixture.mjs";
 import { handler as runAccountMailSchedule } from "../functions/account-mail/dispatch.mjs";
@@ -53,20 +54,36 @@ async function stopProcess(child) {
   await Promise.race([finished,new Promise(resolve=>setTimeout(resolve,1500).unref())]);
 }
 
-async function startApp(environment) {
+function launchApp(name, environment) {
   if(local) {
-    app=spawn(process.execPath,[".next/standalone/server.js"],{env:{...process.env,...environment},stdio:"inherit"});
-  } else if(process.platform==="linux") {
-    appContainer=startContainer("app",["--network","host",...Object.entries(environment).flatMap(([key,value])=>["--env",key+"="+value]),image]);
-  } else {
-    appContainer=startContainer("app",["--publish","127.0.0.1:"+port+":8080",
-      ...Object.entries({...environment,PORT:"8080",HOSTNAME:"0.0.0.0"}).flatMap(([key,value])=>["--env",key+"="+value]),image]);
+    return {child:spawn(process.execPath,[".next/standalone/server.js"],{env:{...process.env,...environment},stdio:"inherit"})};
   }
+  const linux=process.platform==="linux";
+  const network=linux?["--network","host"]:["--publish","127.0.0.1:"+environment.PORT+":8080"];
+  const env=linux?environment:{...environment,PORT:"8080",HOSTNAME:"0.0.0.0"};
+  return {container:startContainer(name,[...network,...Object.entries(env).flatMap(([key,value])=>["--env",key+"="+value]),image])};
+}
+
+async function startApp(environment) {
+  ({child:app,container:appContainer}=launchApp("app",environment));
   try {
     await waitReady(origin,()=>Boolean(app && app.exitCode!==null));
   } catch(error) {
     if(appContainer) console.error("Fixture app container state:",docker("inspect","--format","{{.State.Status}} {{.State.ExitCode}}",appContainer));
     throw error;
+  }
+}
+
+async function withSecondApp(environment, verify) {
+  const port=await freePort();
+  const origin="http://127.0.0.1:"+port;
+  const {child,container}=launchApp("quota-peer",{...environment,PORT:String(port),APP_ORIGIN:origin});
+  try {
+    await waitReady(origin,()=>Boolean(child && child.exitCode!==null));
+    await verify(origin);
+  } finally {
+    if(container) docker("rm","--force",container);
+    await stopProcess(child);
   }
 }
 async function stopApp() {
@@ -349,6 +366,10 @@ try {
   assert.deepEqual(identity.generatedActions,new Set(["VERIFY_EMAIL","PASSWORD_RESET"]));
   // The journey receives the original pool and completes its query assertions before restart.
   const operatorOutcomes=await exerciseQueue({db,workspace:space,admin,foreign,outsider,ses,origin,invokeMailSchedule});
+  await verifyQuoteQuota({
+    db,storage,origin,space,admin,foreign,outsider,until,bucket:environment.NEANDER_STORAGE_BUCKET,
+    withSecondApp:(verify)=>withSecondApp(environment,verify),
+  });
   if(appContainer){
     const events=docker("logs",appContainer).split("\n").filter(line=>line.startsWith("Assent SES outcome: "));
     for(const {id,status,recipient} of operatorOutcomes){
