@@ -15,7 +15,7 @@ export async function verifyQuoteQuota({db,storage,origin,space,admin,foreign,ou
   const post=(page,base,path,multipart)=>page.request.post(base+"/api/app"+path,{
     multipart,headers:{Origin:base},
   });
-  const submit=(page,path,base=origin,intent=randomUUID())=>post(page,base,path+"/requests",{...purchase,intent,quote});
+  const submit=(page,path,base=origin)=>post(page,base,path+"/requests",{...purchase,intent:randomUUID(),quote});
   const usage=async (scope="")=>(await db.query(`
     select count(*)::int as objects, coalesce(sum(bytes),0)::int as bytes
     from quote_reservations where starts_with(object_key,$1)
@@ -52,13 +52,27 @@ export async function verifyQuoteQuota({db,storage,origin,space,admin,foreign,ou
   const revise=(fields)=>post(admin,origin,path+"/revise",{...purchase,revision:"1",...fields});
 
   const usageBeforeError=await usage(scope);
-  const uploadsBeforeError=storage.uploads();
+  const reservations=async ()=>(await db.query(
+    "select object_key,bytes from quote_reservations where starts_with(object_key,$1)",[scope],
+  )).rows;
+  const existingKeys=new Set((await reservations()).map(({object_key})=>object_key));
+  const unacknowledgedPdf=Buffer.from("%PDF- unacknowledged quote");
   const intent=randomUUID();
-  const uncertain=await storage.withoutAcknowledgement(()=>submit(admin,space,origin,intent));
+  let reservation;
+  const uncertain=await storage.withoutAcknowledgement(
+    ()=>post(admin,origin,space+"/requests",{...purchase,intent,quote:{...quote,buffer:unacknowledgedPdf}}),
+    async ()=>{
+      const added=(await reservations()).filter(({object_key})=>!existingKeys.has(object_key));
+      assert.equal(added.length,1,"One new reservation must be visible to the PostgreSQL probe before upload");
+      [reservation]=added;
+      assert.equal(reservation.bytes,unacknowledgedPdf.length,"The byte charge must be committed before upload");
+    },
+  );
   assert.equal(uncertain.status(),503);
   assert.deepEqual(await uncertain.json(),{error:"The quote could not be saved. Your request has not been submitted."});
-  assert.ok(storage.uploads()>uploadsBeforeError);
-  assert.deepEqual(await usage(scope),{objects:usageBeforeError.objects+1,bytes:usageBeforeError.bytes+pdf.length});
+  assert.deepEqual(await storage.readQuote(bucket,reservation.object_key),unacknowledgedPdf,"Storage must contain the reserved quote");
+  assert.deepEqual((await reservations()).find(({object_key})=>object_key===reservation.object_key),reservation);
+  assert.deepEqual(await usage(scope),{objects:usageBeforeError.objects+1,bytes:usageBeforeError.bytes+unacknowledgedPdf.length});
   assert.equal((await db.query("select 1 from requests where submit_key=$1",[intent])).rowCount,0);
 
   // Preload reservations directly to keep the production probe small.
@@ -89,12 +103,18 @@ export async function verifyQuoteQuota({db,storage,origin,space,admin,foreign,ou
   assert.deepEqual(await reused.json(),{id,revision:2});
   assert.deepEqual(await usage(),usageBeforeReuse);
   assert.equal(storage.uploads(),uploadsBeforeReuse);
-  for (const revision of [1,2]) {
+  await clear();
+
+  const replacement=Buffer.from("%PDF- replacement quote");
+  const revised=await revise({revision:"2",quote:{...quote,name:"replacement.pdf",buffer:replacement}});
+  assert.equal(revised.status(),200);
+  assert.deepEqual(await revised.json(),{id,revision:3});
+  assert.equal(storage.uploads(),uploadsBeforeReuse+1);
+  for (const [revision,bytes] of [[1,pdf],[2,pdf],[3,replacement]]) {
     const download=await admin.request.get(origin+"/api/app"+path+"/quote/"+revision);
     assert.equal(download.status(),200);
-    assert.deepEqual(await download.body(),pdf);
+    assert.deepEqual(await download.body(),bytes,"Quote bytes must match revision "+revision);
   }
-  await clear();
 
   const retained=await usage();
   await pad(null,fillBytes(1024*MiB-retained.bytes-pdf.length));
