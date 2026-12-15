@@ -13,6 +13,7 @@ import { approvalJourney } from "./approval-journey.mjs";
 import { authFixture,authProject,newFixtureTenant,seedFixtureIdentities } from "./firebase-fixture.mjs";
 import { captureMail,exerciseQueue } from "./mail-evidence.mjs";
 import { storageFixture } from "./gcs-fixture.mjs";
+import { verifyQuoteQuota } from "./quote-quota.mjs";
 import { finishUI, inspectUI } from "./ui-evidence.mjs";
 import { sesFixture } from "./ses-fixture.mjs";
 import { handler as runAccountMailSchedule } from "../functions/account-mail/dispatch.mjs";
@@ -357,6 +358,7 @@ try {
       assert.ok(events.every(event=>!event.includes(recipient)));
     }
   }
+  await verifyQuoteQuota({db,storage,bucket:environment.NEANDER_STORAGE_BUCKET,origin,space,admin,foreign,outsider,until});
   await captureMail(browser,payloads,origin);
   for(const {label,context} of recordings){
     const video=context.pages()[0]?.video();

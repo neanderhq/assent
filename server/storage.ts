@@ -1,4 +1,4 @@
-import { Storage, type File as StorageFile } from "@google-cloud/storage";
+import { Storage, type Bucket } from "@google-cloud/storage";
 import { randomUUID } from "node:crypto";
 import { database, transaction } from "./db";
 import { AppError } from "./errors";
@@ -8,33 +8,55 @@ export type Quote = {key: string; name: string; type: string};
 
 const workspaceQuota = { objects: 100, bytes: 100 * 1024 * 1024 };
 const deploymentQuota = { objects: 1000, bytes: 1024 * 1024 * 1024 };
+const quotePrefix = "quotes/";
+const full = () => new AppError(422, "Quote storage is full. Submit without a new quote.");
 
-async function reserveQuote(workspace: string, key: string, bytes: number) {
+async function listQuotes(storage: Bucket) {
+  const keys: string[] = [];
+  const sizes: string[] = [];
+  let pageToken: string | undefined;
+  do {
+    const [files, next] = await storage.getFiles({
+      prefix: quotePrefix, autoPaginate: false, maxResults: deploymentQuota.objects, pageToken,
+    });
+    for (const file of files) {
+      const size = String(file.metadata.size);
+      if (!/^\d+$/.test(size)) throw new Error("Quote inventory is missing object size.");
+      keys.push(file.name);
+      sizes.push(size);
+    }
+    if (keys.length >= deploymentQuota.objects) throw full();
+    pageToken = next && "pageToken" in next && typeof next.pageToken === "string" ? next.pageToken : undefined;
+  } while (pageToken);
+  return { keys, sizes };
+}
+
+async function reserveQuote(storage: Bucket, workspace: string, key: string, bytes: number) {
   // A separate pool lets the reservation commit while the purchase transaction holds its connection.
   await transaction(async (db) => {
     await db.query("set transaction isolation level read committed");
     await db.query("select pg_advisory_xact_lock(1313161540, 2)");
-    // Use a disjoint key namespace in the existing limits table. For quote rows,
-    // attempts stores bytes. Older objects have no recorded size, so budget the file limit.
+    const { keys, sizes } = await listQuotes(storage);
+    // Combine the bucket inventory with durable reservations, counting each key once.
+    // Reservations also cover writes whose outcome is still unknown.
     const { rowCount } = await db.query(`
-      with objects as (
-        select split_part(key, '/', 2) as workspace, attempts as bytes
+      with charges as (
+        select substring(key from 7) as object_key, attempts::bigint as bytes
         from auth_limits where key like 'quote:quotes/%'
         union all
-        select r.workspace_id::text, $1::integer
-        from request_revisions v join requests r on r.id=v.request_id
-        where v.quote_key is not null and not exists (
-          select 1 from auth_limits where key='quote:' || v.quote_key
-        )
-        group by r.workspace_id,v.quote_key
+        select * from unnest($1::text[], $2::bigint[])
+      ), objects as (
+        select split_part(object_key, '/', 2) as workspace, max(bytes) as bytes
+        from charges group by object_key
       )
       insert into auth_limits(key,attempts)
-      select $2::text,$3::integer from objects
-      having count(*) < $4 and coalesce(sum(bytes),0) + $3 <= $5
-        and count(*) filter (where workspace=$6) < $7
-        and coalesce(sum(bytes) filter (where workspace=$6),0) + $3 <= $8
-    `, [quoteLimit,key,bytes,deploymentQuota.objects,deploymentQuota.bytes,workspace,workspaceQuota.objects,workspaceQuota.bytes]);
-    if (rowCount !== 1) throw new AppError(422, "Quote storage is full. Submit without a new quote.");
+      select $3::text,$4::integer from objects
+      having count(*) < $5 and coalesce(sum(bytes),0) + $4 <= $6
+        and count(*) filter (where workspace=$7) < $8
+        and coalesce(sum(bytes) filter (where workspace=$7),0) + $4 <= $9
+    `, [keys, sizes, "quote:" + key, bytes, deploymentQuota.objects, deploymentQuota.bytes,
+      workspace, workspaceQuota.objects, workspaceQuota.bytes]);
+    if (rowCount !== 1) throw full();
   }, database("quoteQuota"));
 }
 
@@ -56,25 +78,22 @@ export async function saveQuote(workspace: string, file: File): Promise<Quote> {
   const type = file.type;
   const check = Object.hasOwn(checks, type) ? checks[type] : undefined;
   if (!check?.(data)) throw new AppError(422, "Choose a valid PDF, PNG, or JPEG quote.");
-  const key = "quotes/" + workspace + "/" + randomUUID();
-  const reservation = "quote:" + key;
+  const key = quotePrefix + workspace + "/" + randomUUID();
   const name = file.name.replace(/[/\\\x00-\x1f\x7f]/g, "_").slice(0, 160) || "Quote";
-  await reserveQuote(workspace,reservation,data.length);
-  let object: StorageFile | undefined;
+  const storage = bucket();
   try {
-    object = bucket().file(key);
-    await object.save(data, {
+    await reserveQuote(storage,workspace,key,data.length);
+  } catch (error) {
+    if (error instanceof AppError) throw error;
+    throw new AppError(503, "Private quote storage is unavailable. Try again shortly.");
+  }
+  try {
+    await storage.file(key).save(data, {
       resumable: false, contentType: type, preconditionOpts: {ifGenerationMatch: 0},
       metadata: { cacheControl: "private, no-store" },
     });
-  } catch (error) {
-    try {
-      // A failed acknowledgement may leave an object. Release only after cleanup.
-      if ((error as { code?: number } | null)?.code !== 412) {
-        await object?.delete({ignoreNotFound: true});
-        await database("quoteQuota").query("delete from auth_limits where key=$1", [reservation]);
-      }
-    } catch { /* Keep the reservation when cleanup could not be confirmed. */ }
+  } catch {
+    // The provider may still finish a write after the client receives an error.
     throw new AppError(503, "The quote could not be saved. Your request has not been submitted.");
   }
   return {key, name, type};

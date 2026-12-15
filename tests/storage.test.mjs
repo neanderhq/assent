@@ -6,10 +6,12 @@ import { mock, test } from 'node:test';
 
 const reservations = new Map();
 const save = mock.fn(async () => {});
+const getFiles = mock.fn(async () => [[]]);
 const bucket = mock.fn(() => ({
+  getFiles,
   file(key) {
     assert.ok(reservations.has('quote:' + key), 'reserve quota before opening the object for upload');
-    return { save, delete: async () => {} };
+    return { save };
   },
 }));
 const requests = new Map();
@@ -22,12 +24,6 @@ export class Storage {
 
 export function database(scope) {
   assert.equal(scope, 'quoteQuota');
-  return {
-    async query(sql, parameters) {
-      assert.equal(sql, 'delete from auth_limits where key=$1');
-      assert.ok(reservations.delete(parameters[0]));
-    },
-  };
 }
 
 export async function transaction(operation) {
@@ -41,7 +37,8 @@ export async function transaction(operation) {
       }
       assert.ok(locked);
       assert.match(sql, /insert into auth_limits\(key,attempts\)/);
-      const [, key, bytes, deploymentCount, deploymentBytes, workspace, workspaceCount, workspaceBytes] = parameters;
+      const [keys, sizes, key, bytes, deploymentCount, deploymentBytes, workspace, workspaceCount, workspaceBytes] = parameters;
+      assert.equal(keys.length,sizes.length);
       const all = [...reservations.values()];
       const local = all.filter((object) => object.workspace === workspace);
       const fits = (objects, count, limit) =>
@@ -90,6 +87,7 @@ export async function inWorkspace(id, actor, operation) {
 export const membership = () => member;
 export const requireRole = () => {};
 export const queueMail = async () => {};
+export const obsoleteMail = async () => {};
 
 async function storageFixture(t) {
   const server = new URL('../server/', import.meta.url).href;
@@ -117,6 +115,7 @@ async function storageFixture(t) {
   revisions.clear();
   bucket.mock.resetCalls();
   save.mock.resetCalls();
+  getFiles.mock.resetCalls();
   for (const [key, value] of Object.entries({
     NEANDER_STORAGE_BUCKET: 'test', GOOGLE_CLOUD_PROJECT: 'test', APP_ORIGIN: 'https://example.test',
   })) {
@@ -160,6 +159,23 @@ test('quote storage requires a permitted type and a matching signature', async (
   assert.equal(save.mock.callCount(), 3);
 });
 
+test('quote admission requires a complete bucket inventory', async (t) => {
+  const { saveQuote } = await storageFixture(t);
+  getFiles.mock.mockImplementationOnce(async () => [
+    [{ name: 'quotes/workspace/legacy', metadata: { size: '5' } }],
+    { pageToken: 'page-two' },
+  ]);
+  getFiles.mock.mockImplementationOnce(async () => {
+    throw new Error('Could not list the remaining objects');
+  }, 1);
+  const quote = new File(['%PDF-'], 'quote.pdf', { type: 'application/pdf' });
+  await assert.rejects(saveQuote('workspace', quote), { status: 503 });
+  assert.equal(getFiles.mock.callCount(), 2);
+  assert.equal(getFiles.mock.calls[1].arguments[0].pageToken, 'page-two');
+  assert.equal(reservations.size, 0);
+  assert.equal(save.mock.callCount(), 0);
+});
+
 test('submissions and revisions share a cumulative quote quota and can reuse a stored quote', async (t) => {
   const { submitPurchase, revisePurchase } = await storageFixture(t);
   const actor = { uid: 'requester', email: 'requester@example.test', verified: true };
@@ -169,14 +185,13 @@ test('submissions and revisions share a cumulative quote quota and can reuse a s
   };
   const file = new File(['%PDF-'], 'quote.pdf', { type: 'application/pdf' });
   const submit = () => submitPurchase('workspace', actor, randomUUID(), input, file);
-  // Leave three slots for the submissions and revision below.
+  // One slot stays charged after the uncertain save. The successful submit and revision fill the others.
   for (let index = 0; index < 97; index++) {
     reservations.set('quote:quotes/workspace/fixture-' + index, { workspace: 'workspace', bytes: file.size });
   }
   save.mock.mockImplementationOnce(async () => { throw new Error('Upload failed'); });
   await assert.rejects(submit(), { status: 503 });
   const { id } = await submit();
-  await submit();
   await revisePurchase('workspace', id, actor, 1, input, file);
 
   const full = { status: 422, message: 'Quote storage is full. Submit without a new quote.' };
@@ -186,6 +201,5 @@ test('submissions and revisions share a cumulative quote quota and can reuse a s
   assert.deepEqual(revisions.get(id + ':3'), revisions.get(id + ':2'));
   assert.notEqual(revisions.get(id + ':1').key, revisions.get(id + ':2').key);
   assert.equal(reservations.size, 100);
-  assert.equal(bucket.mock.callCount(), 4);
-  assert.equal(save.mock.callCount(), 4);
+  assert.equal(save.mock.callCount(), 3);
 });
