@@ -2,9 +2,10 @@ import { getApp, getApps, initializeApp } from "firebase-admin/app";
 import { getAuth } from "firebase-admin/auth";
 import { createHash, randomBytes } from "node:crypto";
 import { setTimeout as delay } from "node:timers/promises";
+import type { PoolClient } from "pg";
 import { accountActionCode } from "./account-links";
 import { appOrigin, publicAuthConfig } from "./config";
-import { database, transaction } from "./db";
+import { database, enrollmentDatabase, transaction } from "./db";
 import { AppError } from "./errors";
 import { queueMail } from "./mail";
 import { renderMail } from "./mail-template";
@@ -39,7 +40,7 @@ async function provider(method: string, input: Record<string, unknown>) {
     if (response.status === 429) throw new AppError(429, "Too many attempts. Try again later.");
     if (response.status >= 500) throw new AppError(503, "Managed sign-in is temporarily unavailable.");
     if (method === "update" || method === "resetPassword") throw new AppError(422, "This link has expired, has already been used, or belongs to another environment.");
-    if (method === "signUp") throw new AppError(422, "Could not create the account. Try signing in if you already have one, or choose a stronger password.");
+    if (method === "signUp") throw new AppError(422, "Could not create the account. Try signing in if you already have one.");
     throw new AppError(401, "Email or password is incorrect.");
   }
   return await response.json() as TokenResponse;
@@ -52,8 +53,8 @@ export function safeReturn(value?: string) {
   return "/";
 }
 
-function accountDigest(email: string) {
-  return createHash("sha256").update(email).digest("hex");
+function accountDigest(value: string) {
+  return createHash("sha256").update(value).digest("hex");
 }
 
 async function limit(kind: string, email: string, max: number) {
@@ -65,75 +66,159 @@ async function limit(kind: string, email: string, max: number) {
   return count.attempts <= max;
 }
 
-async function pendingAccountMail(kind: "verify"|"reset", email: string) {
+async function pendingResetMail(email: string) {
   const { rows: [pending] } = await database().query<{dedupe_key:string;verified_recovery:boolean}>(
-    "select dedupe_key,verified_recovery from outbox where workspace_id is null and kind=$1 and recipient=$2 " +
+    "select dedupe_key,verified_recovery from outbox where workspace_id is null and kind='reset' and recipient=$1 " +
     "and status in ('queued','retry') and expires_at>now() order by created_at desc,id limit 1",
-    [kind,email],
+    [email],
   );
   return pending;
 }
 
-async function accountMail(kind: "verify"|"reset", email: string, returnTo: string) {
-  const pending = await pendingAccountMail(kind,email);
-  if(pending && (kind==="verify" || pending.verified_recovery || !await limit("reset-priority",email,3)))return pending.dedupe_key;
-  if(!pending && !await limit(kind,email,3))return null;
-  let verifiedRecovery=false;
-  if(kind==="reset"){
-    try{
-      const identity=await tenant().getUserByEmail(email);
-      if(identity.disabled)return null;
-      verifiedRecovery=identity.emailVerified;
-    }catch(error){
-      if((error as {code?:string}).code==="auth/user-not-found")return null;
-      throw error;
-    }
-  }
+export async function resetEmail(email: string, returnTo?: string) {
+  const pending = await pendingResetMail(email);
+  if(pending && (pending.verified_recovery || !await limit("reset-priority",email,3)))return pending.dedupe_key;
+  if(!pending && !await limit("reset",email,3))return null;
+  const identity = await findIdentity(email);
+  if (!identity || identity.disabled) return null;
+  const verifiedRecovery = identity.emailVerified;
   if(pending){
     if(verifiedRecovery)await database().query(`update outbox set verified_recovery=true
       where dedupe_key=$1 and status in ('queued','retry')`,[pending.dedupe_key]);
     return pending.dedupe_key;
   }
-  const origin = appOrigin();
-  const mode = kind === "verify" ? "verifyEmail" : "resetPassword";
-  const code = await accountActionCode(kind,email);
+  const code = await accountActionCode("reset",email);
   if (code === null) return null;
-  const action = new URL("/auth/action",origin);
+  return transaction(db => enqueueAccountMail(db,"reset",email,safeReturn(returnTo),code,accountMailExpiry(),verifiedRecovery));
+}
+
+const accountMailExpiry = () => new Date(Date.now()+45*60_000);
+
+async function enqueueAccountMail(db: PoolClient, kind: "verify"|"reset", email: string, returnTo: string,
+  code: string, expires: Date, verifiedRecovery = false) {
+  const mode = kind === "verify" ? "verifyEmail" : "resetPassword";
+  const action = new URL("/auth/action",appOrigin());
   action.searchParams.set("mode",mode);
   action.searchParams.set("code",code);
   if (returnTo !== "/") action.searchParams.set("returnTo",returnTo);
-  const key = kind + ":" + createHash("sha256").update(code).digest("hex");
-  await transaction((db) => queueMail(db,{
-    kind, recipient:email, key, content:renderMail(kind,action.toString()), expires:new Date(Date.now()+45*60_000),verifiedRecovery,
-  }));
+  const key = kind + ":" + accountDigest(code);
+  await queueMail(db,{kind, recipient:email, key, content:renderMail(kind,action.toString()), expires,verifiedRecovery});
   return key;
 }
 
-export async function authenticate(mode: "signin"|"signup"|"resend", email: string, password: string, returnTo?: string) {
+async function findIdentity(email: string) {
+  try {
+    return await tenant().getUserByEmail(email);
+  } catch (error) {
+    if ((error as {code?:string}).code === "auth/user-not-found") return null;
+    throw new AppError(503,"Managed sign-in is temporarily unavailable.");
+  }
+}
+
+async function recordPendingEnrollment(uid: string, email: string) {
+  await database().query(`insert into account_enrollments (user_id,email) values ($1,$2)
+    on conflict (user_id) do nothing`,[uid,email]);
+}
+
+async function pendingEnrollmentMail(db: PoolClient | ReturnType<typeof database>, uid: string, proof: "verify"|"reset",
+  destinationHash: string) {
+  const {rows:[mail]} = await db.query<{dedupe_key:string}>(`
+    select mail.dedupe_key from account_enrollment_links link
+    join outbox mail on mail.dedupe_key='verify:' || link.code_hash
+    where link.user_id=$1 and link.proof_kind=$2 and link.destination_hash=$3 and link.expires_at>clock_timestamp()
+      and mail.status in ('queued','retry','sending')
+    order by mail.created_at desc limit 1`,[uid,proof,destinationHash]);
+  return mail?.dedupe_key;
+}
+
+export async function requestEnrollment(email: string, returnTo?: string) {
   if (!await limit("credentials",email,12)) throw new AppError(429,"Too many attempts. Try again in 15 minutes.");
-  const {idToken} = await provider(mode === "signup" ? "signUp" : "signInWithPassword",{email,password,returnSecureToken:true});
+  let user = await findIdentity(email);
+  if (!user) {
+    // Identity Platform requires a password at creation. This value stays on the server.
+    try {
+      const password = "Aa1!" + randomBytes(32).toString("base64url");
+      await provider("signUp",{email,password,returnSecureToken:true});
+    } catch (error) {
+      user = await findIdentity(email);
+      if (!user) throw error;
+    }
+    user ??= await findIdentity(email);
+  }
+  if (!user || user.disabled) return null;
+
+  const {uid, emailVerified} = user;
+  if (!emailVerified) await recordPendingEnrollment(uid,email);
+  const findPending = "select 1 from account_enrollments where user_id=$1 and email=$2 and completed_at is null";
+  if (!(await database().query(findPending,[uid,email])).rowCount) return null;
+
+  // An earlier attempt or native verification can leave the provider verified.
+  // A fresh managed reset code still proves access to this mailbox.
+  const proof = emailVerified ? "reset" : "verify";
+  const destination = safeReturn(returnTo);
+  const destinationHash = accountDigest(destination);
+  const queued = await pendingEnrollmentMail(database(),uid,proof,destinationHash);
+  if (queued) return queued;
+  if (!await limit("verify",email,3)) return null;
+  const code = await accountActionCode(proof,email);
+  if (!code) return null;
+
+  return transaction(async db => {
+    // Completion may have started or finished while the provider prepared the code.
+    if (!(await db.query(findPending + " for update skip locked",[uid,email])).rowCount) return null;
+    const queued = await pendingEnrollmentMail(db,uid,proof,destinationHash);
+    if (queued) return queued;
+
+    // A replacement can sit in the outbox. Earlier links still prove ownership
+    // until they expire or any link completes this enrollment.
+    await db.query("delete from account_enrollment_links where user_id=$1 and expires_at<=clock_timestamp()",[uid]);
+    const expires = accountMailExpiry();
+    const {rowCount} = await db.query(`insert into account_enrollment_links (code_hash,user_id,proof_kind,destination_hash,expires_at)
+      values ($1,$2,$3,$4,$5) on conflict (code_hash) do nothing`,[accountDigest(code),uid,proof,destinationHash,expires]);
+    if (!rowCount) return null;
+    return enqueueAccountMail(db,"verify",email,destination,code,expires);
+  });
+}
+
+const pendingEnrollment = {verified:false as const};
+
+export async function authenticate(email: string, password: string) {
+  if (!await limit("credentials",email,12)) throw new AppError(429,"Too many attempts. Try again in 15 minutes.");
+  // Use the database clock and keep its precision when comparing against completion.
+  const {rows:[attempt]} = await database().query<{started_at:string;pending_users:string[]}>(
+    `select statement_timestamp()::text as started_at,
+       array(select user_id from account_enrollments where email=$1 and completed_at is null) as pending_users`,
+    [email],
+  );
+  const {idToken} = await provider("signInWithPassword",{email,password,returnSecureToken:true});
   if (!idToken) throw new AppError(503,"Managed sign-in returned no session.");
   const client = tenant();
   const token = await client.verifyIdToken(idToken);
   if (!token.email || token.email.toLowerCase() !== email) throw new AppError(401,"Managed sign-in could not verify this email address.");
   if (!token.email_verified) {
-    const key = mode !== "signin" ? await accountMail("verify",email,safeReturn(returnTo)) : (await pendingAccountMail("verify",email))?.dedupe_key;
-    return {verified:false as const, queued:!!key, key};
+    await recordPendingEnrollment(token.uid,email);
+    return pendingEnrollment;
   }
-  if (mode === "resend") return {verified:false as const, queued:false, key:null};
+  if (attempt.pending_users.includes(token.uid)) return pendingEnrollment;
   if (Date.now()/1000 - token.auth_time > 300) throw new AppError(401,"Sign in again to continue.");
   const cookie = randomBytes(32).toString("base64url");
-  await database().query(
-    "insert into sessions (token_hash,user_id,email,auth_time,expires_at) values($1,$2,$3,$4,now()+make_interval(secs => $5))",
-    [accountDigest(cookie),token.uid,email,token.auth_time,sessionSeconds],
+  const {rowCount: issued} = await database().query(
+    `insert into sessions (token_hash,user_id,email,auth_time,expires_at)
+     select $1,$2,$3,$4,now()+make_interval(secs => $5)
+     where not exists (
+       select 1 from account_enrollments where user_id=$2
+       and (completed_at is null or completed_at >= $6::timestamptz)
+     )`,
+    [accountDigest(cookie),token.uid,email,token.auth_time,sessionSeconds,attempt.started_at],
   );
-  return {verified:true as const,cookie};
+  return issued ? {verified:true as const,cookie} : pendingEnrollment;
 }
 
 export async function sessionActor(cookie?: string): Promise<Actor | null> {
   if (!cookie || !/^[a-zA-Z0-9_-]{43}$/.test(cookie)) return null;
   const {rows:[session]} = await database().query<{user_id:string;email:string;auth_time:number}>(
-    "select user_id,email,auth_time from sessions where token_hash=$1 and expires_at>now()",
+    `select user_id,email,auth_time from sessions where token_hash=$1 and expires_at>now()
+     and not exists (select 1 from account_enrollments where user_id=sessions.user_id and completed_at is null)`,
     [accountDigest(cookie)],
   );
   if (!session) return null;
@@ -150,10 +235,6 @@ export async function sessionActor(cookie?: string): Promise<Actor | null> {
 
 export async function endSession(cookie?:string) {
   if (cookie) await database().query("delete from sessions where token_hash=$1",[accountDigest(cookie)]);
-}
-
-export async function resetEmail(email: string, returnTo?: string) {
-  return accountMail("reset",email,safeReturn(returnTo));
 }
 
 export async function reconcileRecoveryPriority() {
@@ -176,19 +257,49 @@ export async function reconcileRecoveryPriority() {
     [rows.map(row=>row.id),verified]);
 }
 
-export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code: string, password?: string) {
-  if (mode === "verifyEmail") {
-    const identity = await provider("update",{oobCode:code});
-    if (identity.emailVerified && identity.email) {
-      try {
-        await database().query(`update outbox set verified_recovery=true
-          where workspace_id is null and kind='reset' and recipient=$1
-            and status in ('queued','retry','sending') and expires_at>now()`,[identity.email.toLowerCase()]);
-      } catch {
-        console.warn("Assent queued recovery mail will be reconciled by the scheduler.");
-      }
-    }
-  } else {
+export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code: string, password: string) {
+  if (mode === "resetPassword") {
     await provider("resetPassword",{oobCode:code,newPassword:password});
+    return;
+  }
+  const invalidLink = () => new AppError(422,"This link has expired, has already been used, or belongs to another environment.");
+  const email = await transaction(async db => {
+    const {rows:[pending]} = await db.query<{user_id:string;email:string;proof_kind:"verify"|"reset"}>(`
+      select enrollment.user_id,enrollment.email,link.proof_kind
+      from account_enrollments enrollment join account_enrollment_links link using (user_id)
+      where link.code_hash=$1 and link.expires_at>clock_timestamp() and enrollment.completed_at is null
+      for update of enrollment`,[accountDigest(code)]);
+    if (!pending) throw invalidLink();
+    const user = await findIdentity(pending.email);
+    if (!user || user.uid !== pending.user_id || user.disabled) throw invalidLink();
+
+    if (pending.proof_kind === "verify") {
+      const verified = await provider("update",{oobCode:code});
+      if (!verified.emailVerified || verified.email?.toLowerCase() !== pending.email) throw invalidLink();
+    } else {
+      if (!user.emailVerified) throw invalidLink();
+      await provider("resetPassword",{oobCode:code,newPassword:password});
+    }
+    try {
+      const client = tenant();
+      if (pending.proof_kind === "verify") await client.updateUser(user.uid,{password});
+      await client.revokeRefreshTokens(user.uid);
+    } catch {
+      throw new AppError(503,"Enrollment could not be completed. Request a new link and try again.");
+    }
+    await db.query("delete from sessions where user_id=$1",[user.uid]);
+    await db.query("update account_enrollments set completed_at=clock_timestamp() where user_id=$1",[user.uid]);
+    await db.query(`
+      with consumed as (delete from account_enrollment_links where user_id=$1 returning code_hash)
+      update outbox set status='obsolete', payload=null from consumed
+      where dedupe_key='verify:' || consumed.code_hash and status in ('queued','retry')`,[user.uid]);
+    return pending.email;
+  }, enrollmentDatabase());
+  try {
+    await database().query(`update outbox set verified_recovery=true
+      where workspace_id is null and kind='reset' and recipient=$1
+        and status in ('queued','retry','sending') and expires_at>now()`,[email]);
+  } catch {
+    console.warn("Assent queued recovery mail will be reconciled by the scheduler.");
   }
 }
