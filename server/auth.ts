@@ -57,9 +57,9 @@ function accountDigest(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-async function limit(kind: string, email: string, max: number, db: PoolClient | ReturnType<typeof database> = database()) {
+async function limit(kind: string, email: string, max: number) {
   const key = kind + ":" + accountDigest(email);
-  const {rows:[count]} = await db.query<{attempts:number}>(
+  const {rows:[count]} = await database().query<{attempts:number}>(
     "insert into auth_limits (key,attempts) values ($1,1) on conflict(key) do update set attempts=case when auth_limits.window_start<now()-interval '15 minutes' then 1 else auth_limits.attempts+1 end,window_start=case when auth_limits.window_start<now()-interval '15 minutes' then now() else auth_limits.window_start end returning attempts",
     [key],
   );
@@ -120,6 +120,17 @@ async function recordPendingEnrollment(uid: string, email: string) {
     on conflict (user_id) do nothing`,[uid,email]);
 }
 
+async function pendingEnrollmentMail(db: PoolClient | ReturnType<typeof database>, uid: string, proof: "verify"|"reset",
+  destinationHash: string) {
+  const {rows:[mail]} = await db.query<{dedupe_key:string}>(`
+    select mail.dedupe_key from account_enrollment_links link
+    join outbox mail on mail.dedupe_key='verify:' || link.code_hash
+    where link.user_id=$1 and link.proof_kind=$2 and link.destination_hash=$3 and link.expires_at>clock_timestamp()
+      and mail.status in ('queued','retry','sending')
+    order by mail.created_at desc limit 1`,[uid,proof,destinationHash]);
+  return mail?.dedupe_key;
+}
+
 export async function requestEnrollment(email: string, returnTo?: string) {
   if (!await limit("credentials",email,12)) throw new AppError(429,"Too many attempts. Try again in 15 minutes.");
   let user = await findIdentity(email);
@@ -138,28 +149,34 @@ export async function requestEnrollment(email: string, returnTo?: string) {
 
   const {uid, emailVerified} = user;
   if (!emailVerified) await recordPendingEnrollment(uid,email);
-  return transaction(async db => {
-    const {rows:[pending]} = await db.query<{code_hash:string|null;proof_kind:string|null}>(`
-      select code_hash,proof_kind from account_enrollments
-      where user_id=$1 and email=$2 and completed_at is null for update`,[uid,email]);
-    if (!pending) return null;
+  const findPending = "select 1 from account_enrollments where user_id=$1 and email=$2 and completed_at is null";
+  if (!(await database().query(findPending,[uid,email])).rowCount) return null;
 
-    // An earlier attempt or native verification can leave the provider verified.
-    // A fresh managed reset code still proves access to this mailbox.
-    const proof = emailVerified ? "reset" : "verify";
-    if (pending.code_hash && pending.proof_kind === proof) {
-      const key = "verify:" + pending.code_hash;
-      const {rowCount} = await db.query(`select 1 from outbox where dedupe_key=$1
-        and status in ('queued','retry','sending') and expires_at>now()`,[key]);
-      if (rowCount) return key;
-    }
-    if (!await limit("verify",email,3,db)) return null;
-    const code = await accountActionCode(proof,email);
-    if (!code) return null;
+  // An earlier attempt or native verification can leave the provider verified.
+  // A fresh managed reset code still proves access to this mailbox.
+  const proof = emailVerified ? "reset" : "verify";
+  const destination = safeReturn(returnTo);
+  const destinationHash = accountDigest(destination);
+  const queued = await pendingEnrollmentMail(database(),uid,proof,destinationHash);
+  if (queued) return queued;
+  if (!await limit("verify",email,3)) return null;
+  const code = await accountActionCode(proof,email);
+  if (!code) return null;
+
+  return transaction(async db => {
+    // Completion may have started or finished while the provider prepared the code.
+    if (!(await db.query(findPending + " for update skip locked",[uid,email])).rowCount) return null;
+    const queued = await pendingEnrollmentMail(db,uid,proof,destinationHash);
+    if (queued) return queued;
+
+    // A replacement can sit in the outbox. Earlier links still prove ownership
+    // until they expire or any link completes this enrollment.
+    await db.query("delete from account_enrollment_links where user_id=$1 and expires_at<=clock_timestamp()",[uid]);
     const expires = accountMailExpiry();
-    await db.query(`update account_enrollments set code_hash=$2, proof_kind=$3, code_expires_at=$4
-      where user_id=$1`,[uid,accountDigest(code),proof,expires]);
-    return enqueueAccountMail(db,"verify",email,safeReturn(returnTo),code,expires);
+    const {rowCount} = await db.query(`insert into account_enrollment_links (code_hash,user_id,proof_kind,destination_hash,expires_at)
+      values ($1,$2,$3,$4,$5) on conflict (code_hash) do nothing`,[accountDigest(code),uid,proof,destinationHash,expires]);
+    if (!rowCount) return null;
+    return enqueueAccountMail(db,"verify",email,destination,code,expires);
   });
 }
 
@@ -242,8 +259,10 @@ export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code
   const invalidLink = () => new AppError(422,"This link has expired, has already been used, or belongs to another environment.");
   const email = await transaction(async db => {
     const {rows:[pending]} = await db.query<{user_id:string;email:string;proof_kind:"verify"|"reset"}>(`
-      select user_id,email,proof_kind from account_enrollments
-      where code_hash=$1 and code_expires_at>clock_timestamp() and completed_at is null for update`,[accountDigest(code)]);
+      select enrollment.user_id,enrollment.email,link.proof_kind
+      from account_enrollments enrollment join account_enrollment_links link using (user_id)
+      where link.code_hash=$1 and link.expires_at>clock_timestamp() and enrollment.completed_at is null
+      for update of enrollment`,[accountDigest(code)]);
     if (!pending) throw invalidLink();
     const user = await findIdentity(pending.email);
     if (!user || user.uid !== pending.user_id || user.disabled) throw invalidLink();
@@ -263,9 +282,11 @@ export async function applyEmailAction(mode: "verifyEmail"|"resetPassword", code
       throw new AppError(503,"Enrollment could not be completed. Request a new link and try again.");
     }
     await db.query("delete from sessions where user_id=$1",[user.uid]);
-    await db.query(`update account_enrollments
-      set completed_at=clock_timestamp(), code_hash=null, proof_kind=null, code_expires_at=null
-      where user_id=$1`,[user.uid]);
+    await db.query("update account_enrollments set completed_at=clock_timestamp() where user_id=$1",[user.uid]);
+    await db.query(`
+      with consumed as (delete from account_enrollment_links where user_id=$1 returning code_hash)
+      update outbox set status='obsolete', payload=null from consumed
+      where dedupe_key='verify:' || consumed.code_hash and status in ('queued','retry')`,[user.uid]);
     return pending.email;
   });
   try {

@@ -118,6 +118,16 @@ async function invokeMailSchedule() {
   }
 }
 
+function accountPost(action,body) {
+  return fetch(origin+"/api/app/auth/"+action,{
+    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body),
+  });
+}
+
+function fixtureMailLink(message) {
+  return new URL(message.Content.Simple.Body.Text.Data.split(/\s+/).find(part=>part.startsWith(origin)));
+}
+
 async function verifyCredentialRecovery() {
   const email="assent-credential-recovery@example.test";
   const password="Fictional credential recovery ABC1!";
@@ -302,27 +312,21 @@ async function verifyCredentialRecovery() {
   await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:workspace','mail-dispatch:reset','mail-dispatch:pending-reset','mail-dispatch:verify')");
 }
 
-async function verifyEnrollment(tenantId) {
+async function verifyEnrollment(auth) {
   const email="assent-enrollment@example.test";
   const signupPassword="Fictional signup input A1!";
   const pendingPassword="Fictional pending fixture B2!";
   const ownerPassword="Fictional mailbox owner C3!";
-  const post=(action,body)=>fetch(origin+"/api/app/auth/"+action,{
-    method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},body:JSON.stringify(body),
-  });
   // Each request is independent. The owner receives the link and submits
   // their password without carrying a cookie from the signup client.
-  const signIn=password=>post("signin",{email,password});
-  const signup=await post("signup",{email,password:signupPassword});
+  const signIn=password=>accountPost("signin",{email,password});
+  const signup=await accountPost("signup",{email,password:signupPassword});
   assert.equal(signup.status,200);
   assert.equal(signup.headers.has("set-cookie"),false);
   const rejected=await signIn(signupPassword);
   assert.equal(rejected.status,401,"A password sent to signup cannot authenticate");
   assert.equal(rejected.headers.has("set-cookie"),false);
 
-  const {initializeApp}=await import("firebase-admin/app");
-  const {getAuth}=await import("firebase-admin/auth");
-  const auth=getAuth(initializeApp({projectId:authProject},"assent-enrollment-fixture")).tenantManager().authForTenant(tenantId);
   const {uid}=await auth.getUserByEmail(email);
   await auth.updateUser(uid,{emailVerified:true,password:pendingPassword});
   const pending=await signIn(pendingPassword);
@@ -331,21 +335,23 @@ async function verifyEnrollment(tenantId) {
   assert.equal(pending.headers.has("set-cookie"),false);
 
   const oldCookie=randomBytes(32).toString("base64url");
+  const tokenHash=createHash("sha256").update(oldCookie).digest("hex");
   await db.query(`insert into sessions (token_hash,user_id,email,auth_time,expires_at)
     values ($1,$2,$3,floor(extract(epoch from clock_timestamp())),now()+interval '1 hour')`,
-    [createHash("sha256").update(oldCookie).digest("hex"),uid,email]);
+    [tokenHash,uid,email]);
   const session=async cookie=>(await fetch(origin+"/api/app/session",{headers:{Cookie:cookie}})).json();
   assert.equal((await session("assent_session="+oldCookie)).email,null,"Pending identities cannot use an existing app session");
 
   await ses.mail(email,/Verify your Assent email address/);
-  const resend=await post("resend",{email});
+  const resend=await accountPost("resend",{email});
   assert.equal(resend.status,200);
   assert.deepEqual(await resend.json(),{verified:false,queued:true});
   const nextMail=await ses.mail(email,/Verify your Assent email address/,1);
-  const link=nextMail.Content.Simple.Body.Text.Data.split(/\s+/).find(part=>part.startsWith(origin));
-  const code=new URL(link).searchParams.get("code");
-  const complete=()=>post("action",{mode:"verifyEmail",code,password:ownerPassword});
+  const code=fixtureMailLink(nextMail).searchParams.get("code");
+  const complete=()=>accountPost("action",{mode:"verifyEmail",code,password:ownerPassword});
   assert.equal((await complete()).status,200);
+  assert.equal((await db.query("select 1 from sessions where token_hash=$1",[tokenHash])).rowCount,0,
+    "Completion deletes the seeded pending session");
   assert.equal((await complete()).status,422,"Enrollment links are single-use");
   assert.equal((await signIn(signupPassword)).status,401);
   assert.equal((await signIn(pendingPassword)).status,401);
@@ -356,6 +362,98 @@ async function verifyEnrollment(tenantId) {
   const cookie=owner.headers.getSetCookie()[0].split(";",1)[0];
   assert.equal((await session(cookie)).email,email);
   await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:verify')");
+}
+
+async function verifyDeferredEnrollment() {
+  const email="assent-deferred-enrollment@example.test";
+  const password="Fictional deferred enrollment A1!";
+  assert.equal((await accountPost("signup",{email})).status,200);
+  const original=await ses.mail(email,/Verify your Assent email address/);
+  const code=fixtureMailLink(original).searchParams.get("code");
+  // Keep the verification lane full even when the check crosses a minute boundary.
+  await db.query(`update auth_limits set attempts=4,window_start=date_trunc('minute',now())+interval '1 minute'
+    where key='mail-dispatch:verify'`);
+  try {
+    const resent=await accountPost("resend",{email});
+    assert.equal(resent.status,200);
+    assert.deepEqual(await resent.json(),{verified:false,queued:true});
+    const mailStates=async()=>(await db.query(
+      "select status from outbox where recipient=$1 and kind='verify' order by created_at",[email],
+    )).rows.map(row=>row.status);
+    assert.deepEqual(await mailStates(),["accepted","queued"]);
+    assert.equal((await accountPost("action",{mode:"verifyEmail",code,password})).status,200,
+      "The original link completes enrollment while replacement mail is deferred");
+    assert.deepEqual(await mailStates(),["accepted","obsolete"]);
+    const owner=await accountPost("signin",{email,password});
+    assert.equal(owner.status,200);
+    assert.deepEqual(await owner.json(),{verified:true});
+  } finally {
+    await db.query("delete from auth_limits where key in ('mail-dispatch:total','mail-dispatch:verify')");
+  }
+}
+
+async function verifyWorkspaceDuringLinkGeneration(admin,space) {
+  const emails=Array.from({length:8},(_,index)=>`assent-delayed-${index}@example.test`);
+  const hold=identity.holdAccountLinks(emails);
+  const enrollments=emails.map(email=>accountPost("signup",{email}));
+  const finished=Promise.allSettled(enrollments);
+  try {
+    const waiting=await Promise.race([hold.received.then(()=>true),delay(8_000,false,{ref:false})]);
+    assert.ok(waiting,"The fixture received all delayed link requests");
+    const result=await admin.request.get("/api/app"+space,{timeout:4_000});
+    assert.equal(result.status(),200,"Workspace access remains available during managed link generation");
+  } finally {
+    hold.release();
+    await finished;
+  }
+  for (const response of await Promise.all(enrollments)) assert.equal(response.status,200);
+}
+
+async function verifyLegacyEnrollment(auth,admin,space) {
+  const email="assent-legacy-enrollment@example.test";
+  const oldPassword="Fictional pre-upgrade enrollment A1!";
+  const password="Fictional upgraded enrollment B2!";
+  const invitation=await admin.request.post("/api/app"+space+"/invites",{headers:{Origin:origin},data:{email,role:"employee"}});
+  assert.equal(invitation.status(),201);
+  await invokeMailSchedule();
+  const destination=fixtureMailLink(await ses.mail(email,/You’re invited to/)).pathname;
+  assert.match(destination,/^\/invite\/[a-zA-Z0-9_-]{43}$/);
+
+  // A pre-upgrade verification message carries a provider code issued before
+  // Assent recorded enrollment proofs.
+  await auth.createUser({email,password:oldPassword});
+  const providerLink=new URL(await auth.generateEmailVerificationLink(email));
+  const legacy=new URL("/auth/action",origin);
+  legacy.search=new URLSearchParams({mode:"verifyEmail",code:providerLink.searchParams.get("oobCode"),returnTo:destination});
+  const context=await browser.newContext();
+  try {
+    const page=await context.newPage();
+    await page.goto(legacy.href);
+    await page.getByLabel("New password").fill(password);
+    await page.getByRole("button",{name:"Verify email",exact:true}).click();
+    await expect(page.getByRole("alert")).toContainText("This link has expired");
+    await page.getByRole("button",{name:"Request a new verification link"}).click();
+    await page.getByLabel("Work email").fill(email);
+    await page.getByRole("button",{name:"Send verification email"}).click();
+    await expect(page.getByRole("heading",{name:"Check your email"})).toBeVisible();
+    const fresh=fixtureMailLink(await ses.mail(email,/Verify your Assent email address/));
+    assert.equal(fresh.searchParams.get("returnTo"),destination);
+    await page.goto(fresh.href);
+    await page.getByLabel("New password").fill(password);
+    await page.getByRole("button",{name:"Verify email",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Email verified"})).toBeVisible();
+    await page.getByRole("link",{name:"Continue to sign in"}).click();
+    await expect(page).toHaveURL(origin+destination);
+    await page.getByLabel("Work email").fill(email);
+    await page.getByLabel("Password",{exact:true}).fill(password);
+    await page.getByRole("button",{name:"Sign in",exact:true}).click();
+    await expect(page.getByRole("heading",{name:"Accept workspace invitation"})).toBeVisible();
+    await page.getByLabel("Your name").fill("Legacy enrollment fixture");
+    await page.getByRole("button",{name:"Join workspace"}).click();
+    await expect(page).toHaveURL(origin+space);
+  } finally {
+    await context.close();
+  }
 }
 
 try {
@@ -414,7 +512,11 @@ try {
   assert.equal((await fetch(origin+"/api/missing")).status,404);
   await verifyCredentialRecovery();
   process.env.FIREBASE_AUTH_EMULATOR_HOST="127.0.0.1:"+authPort;
-  await verifyEnrollment(tenant);
+  const {initializeApp}=await import("firebase-admin/app");
+  const {getAuth}=await import("firebase-admin/auth");
+  const enrollmentAuth=getAuth(initializeApp({projectId:authProject},"assent-enrollment-fixture")).tenantManager().authForTenant(tenant);
+  await verifyEnrollment(enrollmentAuth);
+  await verifyDeferredEnrollment();
   browser=await chromium.launch({headless:true});
   const {payloads,workspace:space,admin,foreign,outsider,recordings}=await approvalJourney({browser,origin,ses,db,invokeMailSchedule,record:process.env.ASSENT_RECORD==="1",restart:async()=>{
     await stopApp();
@@ -442,6 +544,10 @@ try {
       assert.ok(events.every(event=>!event.includes(recipient)));
     }
   }
+  await db.query("delete from auth_limits where key like 'mail-dispatch:%'");
+  await verifyLegacyEnrollment(enrollmentAuth,admin,space);
+  await verifyWorkspaceDuringLinkGeneration(admin,space);
+  console.log("PASS: enrollment clears old sessions, preserves a delivered link during mail deferral, recovers pre-upgrade invitations, and keeps workspace access available during link generation.");
   await captureMail(browser,payloads,origin);
   for(const {label,context} of recordings){
     const video=context.pages()[0]?.video();

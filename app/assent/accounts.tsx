@@ -9,14 +9,18 @@ import { api, AuthSurface, dataFrom, Message, navigateFresh, TextField, useSubmi
 export type Session = {email:string|null;workspaces:{id:string;name:string;role:string}[]};
 type Mode = "signin"|"signup"|"forgot"|"verify";
 
-export function AccountEntry({returnTo,invite=false,initialMode="signin"}:{returnTo:string;invite?:boolean;initialMode?:Mode}) {
-  const [mode,setMode] = useState<Mode>(initialMode);
+export function AccountEntry({returnTo,invite=false,recoverEnrollment=false}:{returnTo:string;invite?:boolean;recoverEnrollment?:boolean}) {
+  const [mode,setMode] = useState<Mode>(recoverEnrollment ? "signup" : "signin");
   const [email,setEmail] = useState("");
   const [password,setPassword] = useState("");
   const [verification,setVerification] = useState("");
   const [reset,setReset] = useState(false);
   const submit = useSubmit();
-  const titles = {signin:invite ? "Sign in to join your workspace" : "Welcome back",signup:"Create your account",forgot:"Reset your password",verify:"Check your email"};
+  const titles = {
+    signin:invite ? "Sign in to join your workspace" : "Welcome back",
+    signup:recoverEnrollment ? "Request a new verification link" : "Create your account",
+    forgot:"Reset your password",verify:"Check your email",
+  };
   const subtitles = {
     signin:"Sign in to manage purchase requests and approvals.",
     signup:invite ? "Use the email address that received your invitation." : "Use your work email to create or join a workspace.",
@@ -56,7 +60,10 @@ export function AccountEntry({returnTo,invite=false,initialMode="signin"}:{retur
         autoComplete="current-password" minLength={1} onChange={(event)=>setPassword(event.target.value)} required/>}
       <Message error={submit.error} notice={reset ? "If this account exists, a reset email has been requested." : undefined}/>
       {!reset && <Button type="submit" size="lg" className="assent-auth-submit" disabled={submit.busy}>
-        {submit.busy ? "Please wait…" : {signin:"Sign in",signup:"Create account",forgot:"Request reset",verify:"Resend verification"}[mode]}
+        {submit.busy ? "Please wait…" : {
+          signin:"Sign in",signup:recoverEnrollment ? "Send verification email" : "Create account",
+          forgot:"Request reset",verify:"Resend verification",
+        }[mode]}
       </Button>}
     </form>
     <div className="assent-auth-links">
@@ -72,8 +79,10 @@ export function AccountAction({search}:{search:URLSearchParams}) {
   const returnTo = safeDestination(search.get("returnTo"));
   const submit = useSubmit();
   const [done,setDone] = useState(false);
+  const [recover,setRecover] = useState(false);
   const verify = mode === "verifyEmail";
   const valid = code && (verify || mode === "resetPassword");
+  if (recover) return <AccountEntry returnTo={returnTo} invite={returnTo.startsWith("/invite/")} recoverEnrollment/>;
   return <AuthSurface title={done ? (verify ? "Email verified" : "Password changed") : verify ? "Verify your email" : "Choose a new password"}
     description={done ? "Sign in to continue to Assent." : undefined}>
     {!valid && <Message error="This account link is invalid. Request a new link."/>}
@@ -88,6 +97,9 @@ export function AccountAction({search}:{search:URLSearchParams}) {
       <Message error={submit.error}/>
       <Button type="submit" disabled={submit.busy}>{submit.busy ? "Please wait…" : verify ? "Verify email" : "Reset password"}</Button>
     </form>}
+    {verify && !done && <Button type="button" variant="link" onClick={()=>setRecover(true)}>
+      Request a new verification link
+    </Button>}
     {(done || !valid) && <Button asChild><Link href={returnTo}>Continue to sign in <ArrowRight aria-hidden="true"/></Link></Button>}
   </AuthSurface>;
 }

@@ -8,6 +8,7 @@ export async function authFixture(port,tenant) {
   const generatedActions=new Set();
   let deniedMetadata=false;
   let accountLinkRequests=0;
+  let heldLinks;
   const endpoint="/cloud/auth/account-link";
   const json=(response,status,value)=>response.writeHead(status,{"Content-Type":"application/json"}).end(JSON.stringify(value));
   const expires=Math.floor(Date.now()/1000)+3600;
@@ -46,6 +47,12 @@ export async function authFixture(port,tenant) {
       const {purpose,email,...other}=JSON.parse(Buffer.concat(chunks));
       const requestType={verify:"VERIFY_EMAIL",reset:"PASSWORD_RESET"}[purpose];
       if (!requestType || typeof email!=="string" || Object.keys(other).length) return json(response,422,{status:"invalid_request"});
+      const hold=heldLinks;
+      if (hold?.addresses.has(email)) {
+        hold.addresses.delete(email);
+        if (!hold.addresses.size) hold.received.resolve();
+        await hold.resume.promise;
+      }
       const upstream=await fetch(
         "http://127.0.0.1:"+port+"/identitytoolkit.googleapis.com/v1/projects/"+authProject+"/tenants/"+tenant+"/accounts:sendOobCode",{
           method:"POST",headers:{"Content-Type":"application/json",Authorization:"Bearer owner"},
@@ -70,6 +77,15 @@ export async function authFixture(port,tenant) {
   return {
     port:proxy.address().port,generatedActions,
     setMetadataDenied(value) { deniedMetadata=value; },
+    holdAccountLinks(emails) {
+      const received=Promise.withResolvers();
+      const resume=Promise.withResolvers();
+      heldLinks={addresses:new Set(emails),received,resume};
+      return {received:received.promise,release() {
+        heldLinks=undefined;
+        resume.resolve();
+      }};
+    },
     get accountLinkRequests() { return accountLinkRequests; },
     close:()=>proxy.close(),
   };
