@@ -22,7 +22,7 @@ test("a verified sender shares an invitation budget across workspaces", async (t
           format: "module", shortCircuit: true,
           source: `export const sessionName = "fixture";
             export const sessionActor = (cookie) => cookie === "verified" ? ${JSON.stringify(actor)} : null;
-            export const applyEmailAction = null, authenticate = null, endSession = null, resetEmail = null, sessionSeconds = 0;`,
+            export const applyEmailAction = null, authenticate = null, endSession = null, requestEnrollment = null, resetEmail = null, sessionSeconds = 0;`,
         };
       }
       if (url === server + "errors.ts") {

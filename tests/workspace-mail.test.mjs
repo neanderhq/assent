@@ -17,7 +17,7 @@ const sessionFixture = `
   export const sessionName = "session", sessionSeconds = 1;
   export const sessionActor = (cookie) => cookie === "member"
     ? { uid: "member", email: "member@example.test", verified: true } : null;
-  export const applyEmailAction = undefined, authenticate = undefined, endSession = undefined, resetEmail = undefined;
+  export const applyEmailAction = undefined, authenticate = undefined, endSession = undefined, requestEnrollment = undefined, resetEmail = undefined;
 `;
 
 function isWorkspaceRoute(url) {

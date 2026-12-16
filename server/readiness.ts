@@ -13,6 +13,8 @@ export async function dependenciesReady() {
         and to_regclass('public.outbox') is not null
         and to_regclass('public.purchase_orders') is not null
         and to_regclass('public.quote_reservations') is not null
+        and to_regclass('public.account_enrollments') is not null
+        and to_regclass('public.account_enrollment_links') is not null
       ) as ready`,
       values: [version],
       query_timeout: 2_000,
