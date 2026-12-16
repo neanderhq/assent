@@ -431,7 +431,8 @@ async function verifyLegacyEnrollment(auth,admin,space) {
     await page.goto(legacy.href);
     await page.getByLabel("New password").fill(password);
     await page.getByRole("button",{name:"Verify email",exact:true}).click();
-    await expect(page.getByRole("alert")).toContainText("This link has expired");
+    const enrollmentForm=page.locator("form").filter({has:page.getByLabel("New password")});
+    await expect(enrollmentForm.getByRole("alert")).toContainText("This link has expired");
     await page.getByRole("button",{name:"Request a new verification link"}).click();
     await page.getByLabel("Work email").fill(email);
     await page.getByRole("button",{name:"Send verification email"}).click();
