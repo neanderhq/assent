@@ -1,20 +1,40 @@
 import pg from "pg";
 
 let connection: pg.Pool | undefined;
+let quoteConnection: pg.Pool | undefined;
+let enrollmentConnection: pg.Pool | undefined;
 
-export function database() {
+function createPool(max: number, applicationName?: string) {
   const url = process.env.DATABASE_URL;
   if (!url) throw new Error("Managed PostgreSQL is unavailable.");
-  return (connection ??= new pg.Pool({
+  return new pg.Pool({
     connectionString: url,
-    max: 8,
+    max,
+    application_name: applicationName,
     idleTimeoutMillis: 15_000,
     connectionTimeoutMillis: 5_000,
-  }));
+  });
 }
 
-export async function transaction<T>(operation: (client: pg.PoolClient) => Promise<T>): Promise<T> {
-  const client = await database().connect();
+export function database() {
+  return (connection ??= createPool(8));
+}
+
+export function quoteDatabase() {
+  // Purchase transactions hold a connection while the quota reservation commits.
+  return (quoteConnection ??= createPool(1));
+}
+
+export function enrollmentDatabase() {
+  // Mailbox confirmation holds a row lock while the identity provider responds.
+  return (enrollmentConnection ??= createPool(2, "assent-enrollment"));
+}
+
+export async function transaction<T>(
+  operation: (client: pg.PoolClient) => Promise<T>,
+  pool = database(),
+): Promise<T> {
+  const client = await pool.connect();
   try {
     await client.query("begin");
     const result = await operation(client);

@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { ZodError, z } from "zod";
 import { ensureAccountMailSchedule } from "@/server/account-mail-schedule";
-import { applyEmailAction, authenticate, endSession, resetEmail, sessionActor, sessionName, sessionSeconds } from "@/server/auth";
+import { applyEmailAction, authenticate, endSession, requestEnrollment, resetEmail, sessionActor, sessionName, sessionSeconds } from "@/server/auth";
 import { appOrigin } from "@/server/config";
 import { AppError, missing } from "@/server/errors";
 import { approvalCsv, numberLabel, orderPdf } from "@/server/exports";
@@ -58,7 +58,6 @@ export async function GET(req: NextRequest, context: Context) {
     if (!page) {
       const member = await membership(id,actor);
       const [workspace, requests] = await Promise.all([readWorkspace(id),purchases(id,actor)]);
-      await processMail(id, undefined, 1);
       return result({name:workspace.name,poAuthority:workspace.po_authority,member,requests});
     }
     if (page === "settings" && !item) return result(await settings(id,actor));
@@ -122,13 +121,16 @@ export async function POST(req: NextRequest, context: Context) {
         response.cookies.set(sessionName,"",{path:"/",maxAge:0,httpOnly:true,sameSite:"lax",secure:origin.startsWith("https:")});
         return response;
       }
-      if (space === "signin" || space === "signup" || space === "resend") {
-        const input = z.object({email:emailAddress,password:space === "signup" ? password : z.string().min(1).max(128),returnTo:z.string().optional()}).parse(await jsonBody(req));
-        const auth = await authenticate(space,input.email,input.password,req.headers,input.returnTo);
-        if (!auth.verified) {
-          if (auth.key) await processMail(null, auth.key, 1);
-          return result({verified:false,queued:auth.queued});
-        }
+      if (space === "signup" || space === "resend") {
+        const input = z.object({email:emailAddress,returnTo:z.string().optional()}).parse(await jsonBody(req));
+        const key = await requestEnrollment(input.email,input.returnTo);
+        if (key) await processMail(null,key,1);
+        return result({verified:false,queued:!!key});
+      }
+      if (space === "signin") {
+        const input = z.object({email:emailAddress,password:z.string().min(1).max(128)}).parse(await jsonBody(req));
+        const auth = await authenticate(input.email,input.password,req.headers);
+        if (!auth.verified) return result({verified:false,queued:false});
         const response = result({verified:true});
         response.cookies.set(sessionName,auth.cookie,{path:"/",maxAge:sessionSeconds,httpOnly:true,sameSite:"lax",secure:origin.startsWith("https:")});
         return response;
@@ -140,11 +142,8 @@ export async function POST(req: NextRequest, context: Context) {
         return result({requested:true});
       }
       if (space === "action") {
-        const input = z.discriminatedUnion("mode",[
-          z.object({mode:z.literal("verifyEmail"),code:z.string().min(8).max(2048)}),
-          z.object({mode:z.literal("resetPassword"),code:z.string().min(8).max(2048),password}),
-        ]).parse(await jsonBody(req));
-        await applyEmailAction(input.mode,input.code,"password" in input ? input.password : undefined);
+        const input = z.object({mode:z.enum(["verifyEmail","resetPassword"]),code:z.string().min(8).max(2048),password}).parse(await jsonBody(req));
+        await applyEmailAction(input.mode,input.code,input.password);
         return result({complete:true});
       }
     }

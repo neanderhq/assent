@@ -60,38 +60,73 @@ assert.equal(await ready.text(), '');
 assert.equal(ready.headers.has('set-cookie'), false);
 assert.deepEqual(await (await app('/api/ready')).json(), { status: 'ready' });
 
-async function withSecondInbox(test) {
+async function withInboxes(count, test) {
   const domains = await mail('/domains');
   const domain = domains['hydra:member'].find(row => row.isActive && !row.isPrivate)?.domain;
   assert.ok(domain, 'Require a staging mailbox domain');
-  const credentials = { address: 'cert-' + randomUUID() + '@' + domain, password: randomUUID() };
-  const { id } = await mail('/accounts', null, { method: 'POST', body: credentials, status: 201 });
-  assert.ok(id, 'Mailbox creation returns an ID');
-  const { token } = await mail('/token', null, { method: 'POST', body: credentials });
+  const boxes = [];
   try {
-    return await test({ address: credentials.address, token });
+    for (let index = 0; index < count; index++) {
+      const credentials = { address: 'cert-' + randomUUID() + '@' + domain, password: randomUUID() };
+      const { id } = await mail('/accounts', null, { method: 'POST', body: credentials, status: 201 });
+      assert.ok(id, 'Mailbox creation returns an ID');
+      const { token } = await mail('/token', null, { method: 'POST', body: credentials });
+      boxes.push({ id, address: credentials.address, token });
+    }
+    return await test(boxes);
   } finally {
-    await mail('/accounts/' + encodeURIComponent(id), token, { method: 'DELETE', status: 204 });
+    for (const box of boxes) await mail('/accounts/' + encodeURIComponent(box.id), box.token, { method: 'DELETE', status: 204 });
   }
 }
 
+const withSecondInbox = test => withInboxes(1, ([box]) => test(box));
+
 const api = '/api/app';
 const post = (path, body, headers, status) => app(api + path, { method: 'POST', body, headers, status });
+const verificationPath = '/auth/action';
+const verificationSubject = /^Verify your Assent email address$/;
+const isVerification = url => url.searchParams.get('mode') === 'verifyEmail' && url.searchParams.has('code');
 async function enroll(box) {
   const credentials = { email: box.address, password: 'Assent-cert-' + randomUUID() };
-  const verificationPath = '/auth/action';
-  const isVerification = url => url.searchParams.get('mode') === 'verifyEmail' && url.searchParams.has('code');
-  await post('/auth/signup', credentials);
-  const message = await waitForMail(box, /^Verify your Assent email address$/, text =>
+  await post('/auth/signup', { email: credentials.email });
+  const message = await waitForMail(box, verificationSubject, text =>
     findLink(text, verificationPath, isVerification));
   const link = findLink(message.text, verificationPath, isVerification);
-  await post('/auth/action', { mode: 'verifyEmail', code: link.searchParams.get('code') });
+  await post('/auth/action', { mode: 'verifyEmail', code: link.searchParams.get('code'), password: credentials.password });
   const session = await post('/auth/signin', credentials);
   assert.equal((await session.json()).verified, true, 'Redeemed verification enables sign-in');
   const cookies = session.headers.getSetCookie().map(value => value.split(';', 1)[0]);
   assert.ok(cookies.length, 'Verified sign-in establishes a session');
   return { headers: { Cookie: cookies.join('; ') }, message: message.id };
 }
+
+// Assent sends at most four account emails of a kind in each clock minute as people act; the
+// rest wait in its outbox for the account-mail function, which EventBridge Scheduler invokes
+// every minute. Five people signing up within one minute on this fresh deployment therefore
+// all receive their verification email only if scheduling, the function and email work.
+const overflow = await withInboxes(5, async boxes => {
+  // Start just after a minute boundary, with a margin for clock skew, so every sign-up falls
+  // in the same budget minute.
+  const second = new Date().getUTCSeconds();
+  if (second < 2 || second > 5) await pause(((62 - second) % 60) * 1_000);
+  const minute = Math.floor(Date.now() / 60_000);
+  for (const box of boxes) {
+    const signup = await (await post('/auth/signup', { email: box.address })).json();
+    assert.deepEqual(signup, { verified: false, queued: true }, 'Each new person is asked to verify');
+  }
+  assert.equal(Math.floor((Date.now() + 3_000) / 60_000), minute, 'The five sign-ups share one budget minute');
+  const delivered = [];
+  for (const box of boxes) {
+    delivered.push(await waitForMail(box, verificationSubject, text => findLink(text, verificationPath, isVerification)));
+  }
+  // Four go out as people sign up; the last waits for the scheduled function in a later minute.
+  const arrivals = delivered.map(message => ({ id: message.id, at: Date.parse(message.createdAt) }))
+    .sort((first, second) => first.at - second.at);
+  const nextMinute = (minute + 1) * 60_000;
+  assert.ok(arrivals.slice(0, 4).every(arrival => arrival.at < nextMinute), 'Four verification emails go out immediately');
+  assert.ok(arrivals[4].at >= nextMinute, 'The fifth verification email waits for the scheduled function');
+  return arrivals[4].id;
+});
 
 const receipt = await withSecondInbox(async reviewerBox => {
   const owner = await enroll(inbox);
@@ -129,7 +164,8 @@ const receipt = await withSecondInbox(async reviewerBox => {
   await post('/auth/signout', {}, reviewer.headers);
 
   return { auth: passed('verified-finance-member:' + finance.id), database: passed('purchase:' + request.id),
-    storage: passed('reviewer-quote:' + request.id), email: passed('verification:' + owner.message) };
+    storage: passed('reviewer-quote:' + request.id), email: passed('verification:' + owner.message),
+    scheduling: passed('scheduled-verification:' + overflow), functions: passed('account-mail-delivery:' + overflow) };
 });
 
 await writeFile(process.argv[2], JSON.stringify(receipt));

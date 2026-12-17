@@ -20,7 +20,6 @@ x-neander:
       source: functions/account-mail
       runtime: nodejs22.x
       handler: dispatch.handler
-      managed_services: [scheduling]
       environment:
         ASSENT_ACCOUNT_MAIL_ORIGIN:
           binding: public_origin
@@ -32,6 +31,11 @@ x-neander:
   environment:
     - service: web
       name: NEANDER_AUTH_ACCOUNT_LINK_URL
+      required: false
+      source: provisioned
+      provider: IdentityPlatform
+    - service: web
+      name: NEANDER_AUTH_CREDENTIAL_MODE
       required: false
       source: provisioned
       provider: IdentityPlatform
