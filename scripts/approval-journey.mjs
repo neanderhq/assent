@@ -240,6 +240,13 @@ export async function approvalJourney({browser,origin,ses,db,restart,invokeMailS
     await roleChoice(admin,"Manager 1",people.manager.name);
     await activate(admin.getByRole("button",{name:"Save approval policy"}));
     await expect(admin.getByText("Approval policy saved.",{exact:true})).toBeVisible();
+    // Wait for the saved policy controls to finish their focus transitions.
+    await admin.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.allSettled(document.getAnimations()
+        .filter(animation => animation instanceof CSSTransition)
+        .map(animation => animation.finished));
+    });
     await screenshot(admin,"settings");
     await pauseRecording();
     await inspectUI(admin,"settings","administrator");
@@ -276,6 +283,9 @@ export async function approvalJourney({browser,origin,ses,db,restart,invokeMailS
     assert.equal((await post(employee,request+"/decision",origin,{revision:1,outcome:"approved"})).status(),403);
     assert.equal((await post(employee,workspace+"/policy",origin,{poAuthority:"external",financeReviewer:null,financeCategories:[],financeThresholds:[],departmentReviewers:[]})).status(),403);
 
+    // Keep the fictional timeline stable in both the review and order captures.
+    const fixtureRequestId=request.split("/").at(-1);
+    await db.query("update request_revisions set submitted_at='2026-11-10 09:00:00+00' where request_id=$1",[fixtureRequestId]);
     const managerStart=mark(manager,true);
     await openFromMail(manager,payloads.review,origin);
     await expect(manager.getByRole("button",{name:"Approve request"})).toBeVisible();
@@ -340,6 +350,10 @@ export async function approvalJourney({browser,origin,ses,db,restart,invokeMailS
     assert.match(pdf.toString("latin1"),/\/FontFile2/);
     assert.match(pdf.toString("latin1"),/\/ToUnicode/);
     assert.equal((await employee.request.get(endpoint(request+"/po"))).status(),403);
+    await db.query("update request_revisions set submitted_at=timestamptz '2026-11-10 09:00:00+00' + (revision-1)*interval '1 hour' where request_id=$1",[fixtureRequestId]);
+    await db.query("update decisions set decided_at=timestamptz '2026-11-10 09:30:00+00' + (revision-1)*interval '1 hour' where request_id=$1",[fixtureRequestId]);
+    await finance.reload();
+    await expect(finance.getByRole("link",{name:"Download PO-000001",exact:true})).toBeVisible();
     await screenshot(finance,"issued-order");
     await pauseRecording();
     await inspectUI(finance,"issued-order","finance");

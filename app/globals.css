@@ -83,7 +83,7 @@
   --card-foreground: #171717;
   --popover: #ffffff;
   --popover-foreground: #171717;
-  --primary: #171717;
+  --primary: #2563eb;
   --primary-foreground: #ffffff;
   --secondary: #f5f5f5;
   --secondary-foreground: #171717;
@@ -110,8 +110,8 @@
   --sidebar-ring: #a3a3a3;
   /* Foundation-only tokens, set so components render like stock. */
   --brand-accent: var(--primary);
-  --primary-hover: #2e2e2e;
-  --primary-active: var(--primary-hover);
+  --primary-hover: #1d4ed8;
+  --primary-active: #1e40af;
   --destructive-foreground: oklch(1 0 0);
   /* Stock has no success or warning colors: keep any status surface neutral. */
   --success: var(--secondary);
@@ -181,8 +181,8 @@
 .assent-auth-card[data-compact] .assent-auth-body { margin-top: 20px; }
 .assent-auth-form { display: grid; gap: 20px; }
 .assent-auth-form [data-slot=button], .assent-auth-links [data-slot=button] { width: 100%; }
-.assent-auth-submit { background: #171717; color: #fff; }
-.assent-auth-submit:hover { background: #2e2e2e; }
+.assent-auth-submit { background: var(--primary); color: var(--primary-foreground); }
+.assent-auth-submit:hover { background: var(--primary-hover); }
 .assent-auth-links { display: grid; gap: 12px; margin-top: 24px; padding-top: 24px; border-top: 1px solid var(--border); }
 .assent-auth-links:empty { display: none; }
 .assent-auth-footer { margin: 0; text-align: center; font-size: 12px; color: #6b6b6b; } /* 4.9:1 on the #f5f5f5 page; muted-foreground is 4.3:1 there */
