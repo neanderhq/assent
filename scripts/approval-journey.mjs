@@ -240,6 +240,13 @@ export async function approvalJourney({browser,origin,ses,db,restart,invokeMailS
     await roleChoice(admin,"Manager 1",people.manager.name);
     await activate(admin.getByRole("button",{name:"Save approval policy"}));
     await expect(admin.getByText("Approval policy saved.",{exact:true})).toBeVisible();
+    // Wait for the saved policy controls to finish their focus transitions.
+    await admin.evaluate(async () => {
+      await document.fonts.ready;
+      await Promise.allSettled(document.getAnimations()
+        .filter(animation => animation instanceof CSSTransition)
+        .map(animation => animation.finished));
+    });
     await screenshot(admin,"settings");
     await pauseRecording();
     await inspectUI(admin,"settings","administrator");
