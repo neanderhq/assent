@@ -20,13 +20,35 @@ async function app(path, { method = 'GET', body, status = 200, headers = {} } = 
   return response;
 }
 
+const mailboxRetryDelays = [5_000, 10_000, 20_000];
+const maxMailboxRetryDelay = 60_000;
+
+function mailboxRetryDelay(response, fallback) {
+  const retryAfter = response.headers.get('Retry-After')?.trim() ?? '';
+  if (/^\d+$/.test(retryAfter)) return Math.max(fallback, Number(retryAfter) * 1_000);
+  const retryAt = /^[a-z]/i.test(retryAfter) ? Date.parse(retryAfter) : NaN;
+  return Number.isFinite(retryAt) ? Math.max(fallback, retryAt - Date.now()) : fallback;
+}
+
 async function mail(path, token, { method = 'GET', body, status = 200 } = {}) {
-  const response = await fetch(new URL(path, 'https://api.mail.tm'), {
+  const url = new URL(path, 'https://api.mail.tm');
+  const request = {
     method, redirect: 'error', signal: AbortSignal.timeout(15_000),
     headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
-  });
+  };
+  let response = await fetch(url, request);
+  if (method === 'POST' && path === '/accounts') {
+    for (const fallback of mailboxRetryDelays) {
+      if (response.status !== 429) break;
+      const delay = mailboxRetryDelay(response, fallback);
+      if (delay > maxMailboxRetryDelay) break;
+      await response.body?.cancel();
+      await pause(delay);
+      response = await fetch(url, { ...request, signal: AbortSignal.timeout(15_000) });
+    }
+  }
   assert.equal(response.status, status, `${method} ${path} at the staging inbox`);
   return status === 204 ? null : response.json();
 }
