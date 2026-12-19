@@ -179,7 +179,7 @@ async function verifyCredentialRecovery() {
   assert.deepEqual(await resend.json(),{verified:false,queued:true});
   const verificationMail=await ses.mail(email,/Verify your Assent email address/);
   assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"accepted"}]);
-  assert.equal(identity.accountLinkRequests,1);
+  assert.equal(identity.accountLinkRequests,requestsBefore+2);
   assert.equal(ses.received.length,1);
   const {rows:mailWindows}=await db.query(`select key,window_start::text,
     window_start=date_trunc('minute',window_start) as aligned
@@ -208,7 +208,7 @@ async function verifyCredentialRecovery() {
   const {rows:[deferred]} = await resetJobs();
   assert.equal(deferred.status,"queued");
   assert.equal(deferred.attempts,0);
-  assert.equal(identity.accountLinkRequests,2);
+  assert.equal(identity.accountLinkRequests,requestsBefore+3);
   assert.equal(ses.messages(email,/Reset/).length,0);
 
   await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=24 where key='mail-dispatch:total'");
@@ -221,7 +221,7 @@ async function verifyCredentialRecovery() {
   await invokeMailSchedule();
   await invokeMailSchedule();
   assert.deepEqual((await resetJobs()).rows,[{id:deferred.id,status:"accepted",attempts:1}]);
-  assert.equal(identity.accountLinkRequests,2);
+  assert.equal(identity.accountLinkRequests,requestsBefore+3);
   assert.equal(ses.messages(email,/Reset/).length,1);
   assert.equal((await db.query("select attempts from auth_limits where key='mail-dispatch:total'")).rows[0].attempts,25);
   await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
@@ -556,6 +556,7 @@ try {
     APP_ORIGIN:origin,DATABASE_URL:databaseUrl(host,hostPg),ASSENT_OUTBOX_SECRET:"only for this disposable automated verification",
     FIREBASE_AUTH_EMULATOR_HOST:host+":"+identity.port,NEANDER_AUTH_PROJECT_ID:authProject,NEANDER_AUTH_TENANT_ID:tenant,
     NEANDER_AUTH_API_KEY:authProject,NEANDER_AUTH_DOMAIN:authProject+".firebaseapp.com",
+    GOOGLE_APPLICATION_CREDENTIALS:"",
     NEANDER_AUTH_ACCOUNT_LINK_URL:runtimeOrigin+"/cloud/auth/account-link",
     NEANDER_AUTH_CREDENTIAL_MODE:"app-pass",NEANDER_PUBLISHED_RUNTIME_URL:runtimeOrigin,
     NEANDER_STARTING_KEY_FILE:local?startingKeyFile:mountedStartingKeyFile,

@@ -112,6 +112,7 @@ test("invalid published configuration fails without contacting a broker or switc
   }
   process.env.NEANDER_PUBLISHED_RUNTIME_URL = "http://runtime.example.test";
   process.env.NEANDER_AUTH_ACCOUNT_LINK_URL = "http://runtime.example.test/cloud/auth/account-link";
+  process.env.FIREBASE_AUTH_EMULATOR_HOST = "runtime.example.test";
   await assert.rejects(accountActionCode("verify", email), unavailable);
   process.env.NEANDER_PUBLISHED_RUNTIME_URL = origin;
   process.env.NEANDER_AUTH_ACCOUNT_LINK_URL = endpoint;
