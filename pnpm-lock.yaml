@@ -35,9 +35,6 @@ importers:
       firebase-admin:
         specifier: 14.5.1
         version: 14.5.1(@firebase/app-compat@0.5.23)(@firebase/app@0.16.7)(supports-color@7.2.0)
-      google-auth-library:
-        specifier: 11.3.4
-        version: 11.3.4(supports-color@7.2.0)
       lucide-react:
         specifier: 1.23.0
         version: 1.23.0(react@19.3.1)
