@@ -41,7 +41,7 @@ function Policy({settings,path,numbering}:{settings:Settings;path:string;numberi
     },numbering ? "Numbering saved." : "Approval policy saved.");
   }
   return <form onSubmit={save}>
-    <AttioStack gap={5}>
+    <AttioStack gap={4}>
       {!numbering ? <AttioSection title="Approval policy" description="Finance categories and currency thresholds take priority. Other requests go to the department manager or the default finance reviewer.">
         <AttioCard padding={5}><AttioStack gap={4}>
           <Choice id="finance-reviewer" label="Default finance reviewer" value={financeReviewer} onChange={setFinanceReviewer}
