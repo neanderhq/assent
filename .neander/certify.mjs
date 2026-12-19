@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { writeFile } from 'node:fs/promises';
-import { setTimeout as pause } from 'node:timers/promises';
+import timers from 'node:timers/promises';
 
 const origin = new URL(process.env.NEANDER_CERTIFICATION_ORIGIN);
 const inbox = { address: process.env.NEANDER_CERTIFICATION_INBOX, token: process.env.NEANDER_CERTIFICATION_MAIL_TOKEN };
@@ -32,21 +32,21 @@ function mailboxRetryDelay(response, fallback) {
 
 async function mail(path, token, { method = 'GET', body, status = 200 } = {}) {
   const url = new URL(path, 'https://api.mail.tm');
-  const request = {
+  const send = () => fetch(url, {
     method, redirect: 'error', signal: AbortSignal.timeout(15_000),
     headers: { ...(token ? { Authorization: 'Bearer ' + token } : {}),
       ...(body ? { 'Content-Type': 'application/json' } : {}) },
     body: body ? JSON.stringify(body) : undefined,
-  };
-  let response = await fetch(url, request);
+  });
+  let response = await send();
   if (method === 'POST' && path === '/accounts') {
     for (const fallback of mailboxRetryDelays) {
       if (response.status !== 429) break;
       const delay = mailboxRetryDelay(response, fallback);
       if (delay > maxMailboxRetryDelay) break;
       await response.body?.cancel();
-      await pause(delay);
-      response = await fetch(url, { ...request, signal: AbortSignal.timeout(15_000) });
+      await timers.setTimeout(delay);
+      response = await send();
     }
   }
   assert.equal(response.status, status, `${method} ${path} at the staging inbox`);
@@ -63,7 +63,7 @@ async function waitForMail(box, subject, matches, timeout = 180_000) {
       if (message.to.some(to => to.address === box.address) && matches(message.text ?? '')) return message;
       inspected.add(row.id);
     }
-    await pause(3_000);
+    await timers.setTimeout(3_000);
   }
   throw new Error('No matching message arrived from this deployment');
 }
@@ -130,7 +130,7 @@ const overflow = await withInboxes(5, async boxes => {
   // Start just after a minute boundary, with a margin for clock skew, so every sign-up falls
   // in the same budget minute.
   const second = new Date().getUTCSeconds();
-  if (second < 2 || second > 5) await pause(((62 - second) % 60) * 1_000);
+  if (second < 2 || second > 5) await timers.setTimeout(((62 - second) % 60) * 1_000);
   const minute = Math.floor(Date.now() / 60_000);
   for (const box of boxes) {
     const signup = await (await post('/auth/signup', { email: box.address })).json();

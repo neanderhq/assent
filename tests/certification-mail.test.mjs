@@ -4,9 +4,12 @@ import { setImmediate as flush } from 'node:timers/promises';
 
 function startProbe(t, responses) {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.UTC(2026, 0, 1, 0, 0, 56) });
-  t.mock.property(process.env, 'NEANDER_CERTIFICATION_ORIGIN', 'https://assent.example');
-  t.mock.property(process.env, 'NEANDER_CERTIFICATION_INBOX', 'publisher@example.test');
-  t.mock.property(process.env, 'NEANDER_CERTIFICATION_MAIL_TOKEN', 'publisher-reader');
+  t.mock.property(process, 'env', {
+    ...process.env,
+    NEANDER_CERTIFICATION_ORIGIN: 'https://assent.example',
+    NEANDER_CERTIFICATION_INBOX: 'publisher@example.test',
+    NEANDER_CERTIFICATION_MAIL_TOKEN: 'publisher-reader',
+  });
 
   const requests = [];
   const deleted = [];
