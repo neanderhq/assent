@@ -4,19 +4,14 @@ import { createServer, request as send } from "node:http";
 
 export const authProject="demo-assent";
 
-export async function authFixture(port,tenant) {
+export async function authFixture(port,tenant,startingKey) {
   const generatedActions=new Set();
-  let deniedMetadata=false;
+  let accountLinksUnavailable=false;
   let accountLinkRequests=0;
   let heldLinks;
   let heldProviderRequest;
   const endpoint="/cloud/auth/account-link";
   const json=(response,status,value)=>response.writeHead(status,{"Content-Type":"application/json"}).end(JSON.stringify(value));
-  const expires=Math.floor(Date.now()/1000)+3600;
-  const workloadToken=host=>{
-    const payload=Buffer.from(JSON.stringify({aud:"http://"+host+endpoint,exp:expires})).toString("base64url");
-    return "fixture."+payload+".signature";
-  };
   const proxy=createServer(async (request,response)=>{
     function forward() {
       const upstream=send({hostname:"127.0.0.1",port,path:request.url,method:request.method,headers:request.headers},result=>{
@@ -27,13 +22,6 @@ export async function authFixture(port,tenant) {
       request.pipe(upstream);
     }
     const url=new URL(request.url,"http://"+request.headers.host);
-    if (url.pathname==="/computeMetadata/v1/instance/service-accounts/default/identity") {
-      const audience=url.searchParams.get("audience");
-      if (deniedMetadata || request.headers["metadata-flavor"]!=="Google" || audience!==url.origin+endpoint) {
-        return response.writeHead(403,{"Metadata-Flavor":"Google"}).end();
-      }
-      return response.writeHead(200,{"Metadata-Flavor":"Google"}).end(workloadToken(url.host));
-    }
     if (url.pathname.endsWith(":sendOobCode")) {
       return json(response,403,{error:{message:"PERMISSION_DENIED"}});
     }
@@ -48,9 +36,10 @@ export async function authFixture(port,tenant) {
     }
     accountLinkRequests++;
     try {
-      if (request.method!=="POST" || request.headers.authorization!=="Bearer "+workloadToken(url.host)) {
+      if (request.method!=="POST" || request.headers.authorization!=="Bearer "+startingKey) {
         return json(response,401,{status:"denied"});
       }
+      if (accountLinksUnavailable) return json(response,503,{status:"unavailable"});
       const chunks=[];
       for await (const chunk of request) chunks.push(chunk);
       const {purpose,email,...other}=JSON.parse(Buffer.concat(chunks));
@@ -85,7 +74,7 @@ export async function authFixture(port,tenant) {
   await once(proxy,"listening");
   return {
     port:proxy.address().port,generatedActions,
-    setMetadataDenied(value) { deniedMetadata=value; },
+    setAccountLinksUnavailable(value) { accountLinksUnavailable=value; },
     holdAccountLinks(emails) {
       const received=Promise.withResolvers();
       const resume=Promise.withResolvers();

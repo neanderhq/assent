@@ -23,6 +23,8 @@ const docker=(...args)=>execFileSync("docker",args,{stdio:["ignore","pipe","pipe
 const local=process.env.ASSENT_TEST_LOCAL==="1";
 const host=local || process.platform==="linux" ? "127.0.0.1" : "host.docker.internal";
 const workspace=await mkdtemp(join(tmpdir(),"assent-verification-"));
+const startingKeyFile=join(workspace,"starting-key");
+const mountedStartingKeyFile="/run/secrets/assent-fixture-starting-key";
 const containerNames=[];
 const testPassword="assent_local_fixture";
 const databaseUrl=(at,port)=>"postgresql://assent:"+testPassword+"@"+at+":"+port+"/assent";
@@ -61,7 +63,10 @@ function launchApp(name, environment) {
   const linux=process.platform==="linux";
   const network=linux?["--network","host"]:["--publish","127.0.0.1:"+environment.PORT+":8080"];
   const env=linux?environment:{...environment,PORT:"8080",HOSTNAME:"0.0.0.0"};
-  return {container:startContainer(name,[...network,...Object.entries(env).flatMap(([key,value])=>["--env",key+"="+value]),image])};
+  return {container:startContainer(name,[
+    ...network,"--volume",startingKeyFile+":"+mountedStartingKeyFile+":ro",
+    ...Object.entries(env).flatMap(([key,value])=>["--env",key+"="+value]),image,
+  ])};
 }
 
 async function startApp(environment) {
@@ -136,18 +141,19 @@ async function verifyCredentialRecovery() {
     body:JSON.stringify({email}),
   });
   const outbox=()=>db.query("select kind,status from outbox where recipient=$1",[email]);
-  identity.setMetadataDenied(true);
+  const requestsBefore=identity.accountLinkRequests;
+  identity.setAccountLinksUnavailable(true);
   try {
     const unavailable=await accountRequest("signup");
     assert.equal(unavailable.status,503);
     assert.deepEqual(await unavailable.json(),{
       error:"The account email could not be prepared. Try again shortly.",
     });
-    assert.equal(identity.accountLinkRequests,0);
+    assert.equal(identity.accountLinkRequests,requestsBefore+1);
     assert.deepEqual((await outbox()).rows,[]);
     assert.deepEqual(ses.received,[]);
   } finally {
-    identity.setMetadataDenied(false);
+    identity.setAccountLinksUnavailable(false);
   }
   const acknowledgement=ses.holdAcknowledgement(email);
   const response=accountRequest("resend");
@@ -173,7 +179,7 @@ async function verifyCredentialRecovery() {
   assert.deepEqual(await resend.json(),{verified:false,queued:true});
   const verificationMail=await ses.mail(email,/Verify your Assent email address/);
   assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"accepted"}]);
-  assert.equal(identity.accountLinkRequests,1);
+  assert.equal(identity.accountLinkRequests,requestsBefore+2);
   assert.equal(ses.received.length,1);
   const {rows:mailWindows}=await db.query(`select key,window_start::text,
     window_start=date_trunc('minute',window_start) as aligned
@@ -202,7 +208,7 @@ async function verifyCredentialRecovery() {
   const {rows:[deferred]} = await resetJobs();
   assert.equal(deferred.status,"queued");
   assert.equal(deferred.attempts,0);
-  assert.equal(identity.accountLinkRequests,2);
+  assert.equal(identity.accountLinkRequests,requestsBefore+3);
   assert.equal(ses.messages(email,/Reset/).length,0);
 
   await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=24 where key='mail-dispatch:total'");
@@ -215,7 +221,7 @@ async function verifyCredentialRecovery() {
   await invokeMailSchedule();
   await invokeMailSchedule();
   assert.deepEqual((await resetJobs()).rows,[{id:deferred.id,status:"accepted",attempts:1}]);
-  assert.equal(identity.accountLinkRequests,2);
+  assert.equal(identity.accountLinkRequests,requestsBefore+3);
   assert.equal(ses.messages(email,/Reset/).length,1);
   assert.equal((await db.query("select attempts from auth_limits where key='mail-dispatch:total'")).rows[0].attempts,25);
   await db.query("update auth_limits set window_start=date_trunc('minute',now()),attempts=30 where key='mail-dispatch:total'");
@@ -539,15 +545,21 @@ try {
   let authError;
   emulator.on("error",error=>{authError=error;});
   const tenant=await newFixtureTenant("127.0.0.1:"+authPort).catch(error=>{throw authError ?? error;});
-  identity=await authFixture(authPort,tenant);
+  const startingKey=randomBytes(32).toString("base64url");
+  // The unprivileged app container reads this disposable key through a read-only mount.
+  await writeFile(startingKeyFile,startingKey,{mode:0o644});
+  identity=await authFixture(authPort,tenant,startingKey);
   ses=await sesFixture(0,{scheduleFailures:100});
+  const runtimeOrigin="http://"+host+":"+identity.port;
   const environment={
     NODE_ENV:"production",HOSTNAME:local?"127.0.0.1":"0.0.0.0",PORT:String(port),
     APP_ORIGIN:origin,DATABASE_URL:databaseUrl(host,hostPg),ASSENT_OUTBOX_SECRET:"only for this disposable automated verification",
     FIREBASE_AUTH_EMULATOR_HOST:host+":"+identity.port,NEANDER_AUTH_PROJECT_ID:authProject,NEANDER_AUTH_TENANT_ID:tenant,
     NEANDER_AUTH_API_KEY:authProject,NEANDER_AUTH_DOMAIN:authProject+".firebaseapp.com",
-    GOOGLE_APPLICATION_CREDENTIALS:"",GCE_METADATA_HOST:host+":"+identity.port,
-    NEANDER_AUTH_ACCOUNT_LINK_URL:"http://"+host+":"+identity.port+"/cloud/auth/account-link",
+    GOOGLE_APPLICATION_CREDENTIALS:"",
+    NEANDER_AUTH_ACCOUNT_LINK_URL:runtimeOrigin+"/cloud/auth/account-link",
+    NEANDER_AUTH_CREDENTIAL_MODE:"app-pass",NEANDER_PUBLISHED_RUNTIME_URL:runtimeOrigin,
+    NEANDER_STARTING_KEY_FILE:local?startingKeyFile:mountedStartingKeyFile,
     GOOGLE_CLOUD_PROJECT:authProject,NEANDER_STORAGE_BUCKET:"assent-fixture-bucket",
     STORAGE_EMULATOR_HOST:"http://"+host+":"+storage.port,AWS_ENDPOINT_URL:ses.endpoint.replace("127.0.0.1",host),
     AWS_REGION:"us-east-1",AWS_ACCESS_KEY_ID:"assent-fixture",AWS_SECRET_ACCESS_KEY:"assent-fixture",

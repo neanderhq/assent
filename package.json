@@ -29,7 +29,6 @@
     "clsx": "2.1.1",
     "drizzle-orm": "0.45.4",
     "firebase-admin": "14.5.1",
-    "google-auth-library": "11.3.4",
     "lucide-react": "1.23.0",
     "next": "16.4.6",
     "pdfkit": "0.21.0",
