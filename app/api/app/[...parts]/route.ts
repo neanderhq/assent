@@ -129,7 +129,7 @@ export async function POST(req: NextRequest, context: Context) {
       }
       if (space === "signin") {
         const input = z.object({email:emailAddress,password:z.string().min(1).max(128)}).parse(await jsonBody(req));
-        const auth = await authenticate(input.email,input.password);
+        const auth = await authenticate(input.email,input.password,req.headers);
         if (!auth.verified) return result({verified:false,queued:false});
         const response = result({verified:true});
         response.cookies.set(sessionName,auth.cookie,{path:"/",maxAge:sessionSeconds,httpOnly:true,sameSite:"lax",secure:origin.startsWith("https:")});
