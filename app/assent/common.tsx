@@ -20,7 +20,7 @@ export async function api<T>(endpoint: string, body?: Record<string,unknown> | F
     body:body instanceof FormData ? body : JSON.stringify(body),
   });
   const json = await response.json();
-  if (!response.ok) throw new Error(json.error ?? "Assent could not complete the request.");
+  if (!response.ok) throw new Error(json.error ?? "Purchase Approvals could not complete the request.");
   return json;
 }
 
@@ -79,7 +79,7 @@ export function Choice({id,label,value,onChange,options,placeholder,required = f
 }
 
 export function Brand() {
-  return <span className="assent-brand"><Image className="assent-mark" src="/assent-logo.png" alt="" aria-hidden="true" width={36} height={36}/><span>Assent</span></span>;
+  return <span className="assent-brand"><Image className="assent-mark" src="/assent-logo.png" alt="" aria-hidden="true" width={36} height={36}/><span>Purchase Approvals</span></span>;
 }
 
 export function AuthSurface({title,description,compact,children}:{title:string;compact?:boolean;description?:string;children:ReactNode}) {

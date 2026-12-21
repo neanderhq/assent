@@ -1,13 +1,13 @@
 contract_version: 1
 minimum_neander_release: "2026.12.1796554755"
 id: assent
-title: Assent
+title: Purchase Approvals
 description: |
   Give your team one place to request and approve purchases.
 
   - Collect a vendor, amount, department or cost center, purchase reason, and optional private quote.
   - Route purchases by amount and category. Keep each approval or rejection with the revision it applies to.
-  - Export approved commitments or issue numbered purchase order PDFs when Assent owns numbering.
+  - Export approved commitments or issue numbered purchase order PDFs when Purchase Approvals owns numbering.
 category: Business & Productivity
 best_for: Digital teams of up to 200 people that approve spend before buying
 features:
@@ -16,7 +16,7 @@ features:
   - Revision history and approval notifications
   - Approved commitment exports and purchase order PDFs
 included:
-  - Assent application
+  - Purchase Approvals application
   - Database migrations
   - Fictional verification data
 thumbnail: template/thumbnail.png

@@ -64,7 +64,7 @@ function IssueOrder({path,purchase}: {path:string;purchase:Purchase}) {
     <DialogContent>
       <DialogHeader>
         <DialogTitle>Issue a purchase order?</DialogTitle>
-        <DialogDescription>Assent will assign one PO number for the approved revision. The request will be locked after issuance.</DialogDescription>
+        <DialogDescription>Purchase Approvals will assign one PO number for the approved revision. The request will be locked after issuance.</DialogDescription>
       </DialogHeader>
       <Message error={submit.error}/>
       <DialogFooter>

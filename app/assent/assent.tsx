@@ -73,7 +73,7 @@ function FinanceSummary({requests,path,authority}:{requests:Purchase[];path:stri
       </AttioGrid> : <AttioCard><p>No approved commitments yet.</p></AttioCard>}
     </AttioSection>
     <AttioSection title="Accounting handoff" description={authority==="assent"
-      ? "Export approved requests as CSV. Open an approved request to issue or download its Assent PO."
+      ? "Export approved requests as CSV. Open an approved request to issue or download its Purchase Approvals PO."
       : "Export approved requests as CSV and assign new PO numbers in your accounting system."}>
       <AttioInline><Button asChild><a href={"/api/app"+path+"/commitments/csv"}><Download aria-hidden="true"/>Export approved CSV</a></Button></AttioInline>
     </AttioSection>
@@ -146,7 +146,7 @@ export function Assent({location,query}:{location:string[];query?:Record<string,
   const authAction = section==="auth" && id==="action";
   const session = useLoad<Session>(authAction ? null : "/session");
   if (authAction) return <AccountAction search={new URLSearchParams(query)}/>;
-  if (!session.value) return <AuthSurface title="Welcome to Assent"><RetryState error={session.error} retry={session.reload}/></AuthSurface>;
+  if (!session.value) return <AuthSurface title="Welcome to Purchase Approvals"><RetryState error={session.error} retry={session.reload}/></AuthSurface>;
   const returnTo = safeDestination("/"+location.join("/"));
   const account = session.value;
   if (!account.email) return <AccountEntry returnTo={returnTo} invite={section==="invite"}/>;

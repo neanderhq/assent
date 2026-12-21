@@ -1,6 +1,6 @@
 {
   "slug": "assent",
-  "name": "Assent",
+  "name": "Purchase Approvals",
   "lifecycle": "in_development",
   "initialRepositoryVisibility": "private",
   "deliveryAccepted": true,
