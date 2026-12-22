@@ -7,5 +7,5 @@ export async function handler(event) {
     method: "POST", headers: { Authorization: "Bearer " + event.token },
     redirect: "error", signal: AbortSignal.timeout(25_000),
   });
-  if (!response.ok) throw new Error("Purchase Approvals account mail returned HTTP " + response.status);
+  if (!response.ok) throw new Error("Neander Purchase Approvals account mail returned HTTP " + response.status);
 }

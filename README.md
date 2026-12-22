@@ -1,6 +1,6 @@
-# Purchase Approvals
+# Neander Purchase Approvals
 
-Purchase Approvals gives small teams one place to request and approve spending before they buy. Requests capture the vendor, amount, currency, department or cost center, business reason and an optional private quote. Workspace rules route each revision to a manager or finance reviewer. Finance can export approved commitments or issue a numbered purchase order PDF.
+Neander Purchase Approvals gives small teams one place to request and approve spending before they buy. Requests capture the vendor, amount, currency, department or cost center, business reason and an optional private quote. Workspace rules route each revision to a manager or finance reviewer. Finance can export approved commitments or issue a numbered purchase order PDF.
 
 ## First use
 
@@ -9,13 +9,13 @@ Purchase Approvals gives small teams one place to request and approve spending b
 3. Assign department managers and a default finance reviewer. Set any category rules and currency-specific finance thresholds, then save the policy.
 4. Submit a purchase. Its request page shows the assigned reviewer and the routing rule.
 5. Open an assigned request from the review email or **Needs my review**. Approve it or reject it with a reason. A new revision needs a fresh decision and keeps the prior decisions in its history.
-6. Open **Finance summary** to export approved commitments. When Purchase Approvals owns numbering, issue and download a PO from the approved request. Choose **External accounting** to export commitments for numbering in your accounting system.
+6. Open **Finance summary** to export approved commitments. When Neander Purchase Approvals owns numbering, issue and download a PO from the approved request. Choose **External accounting** to export commitments for numbering in your accounting system.
 
 ## Neander runtime
 
-Use normal Neander preview and Publish. [The Compose recipe](.neander/compose.yaml) declares the managed Neon database, Identity Platform tenant, private storage, outbound email and account mail scheduling. It also binds the current environment URL and an app-owned outbox encryption secret. The existing [container entrypoint](.neander/entrypoint.sh) loads the environment bundle. Purchase Approvals uses the public URL binding for links in invitations, verification and reset messages, and approval notifications.
+Use normal Neander preview and Publish. [The Compose recipe](.neander/compose.yaml) declares the managed Neon database, Identity Platform tenant, private storage, outbound email and account mail scheduling. It also binds the current environment URL and an app-owned outbox encryption secret. The existing [container entrypoint](.neander/entrypoint.sh) loads the environment bundle. Neander Purchase Approvals uses the public URL binding for links in invitations, verification and reset messages, and approval notifications.
 
-Verification and reset mail require the managed account-link URL. Purchase Approvals authenticates to it using the preview service account or the published Cloud Run identity. Google issues and redeems the code. Purchase Approvals renders both versions, saves each message in its outbox, and attempts the initial SES submission while the triggering HTTP request is active. This also works on Cloud Run with request-based CPU.
+Verification and reset mail require the managed account-link URL. Neander Purchase Approvals authenticates to it using the preview service account or the published Cloud Run identity. Google issues and redeems the code. Neander Purchase Approvals renders both versions, saves each message in its outbox, and attempts the initial SES submission while the triggering HTTP request is active. This also works on Cloud Run with request-based CPU.
 
 The capability probe at `/api/ready` returns 503 until PostgreSQL can answer a query against the required Drizzle migration and application tables. The separate `/api/health` endpoint reports process liveness. The root probe checks the app entry at `/`.
 

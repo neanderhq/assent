@@ -1,7 +1,7 @@
 contract_version: 1
 minimum_neander_release: "2026.12.1796554755"
 id: assent
-title: Purchase Approvals
+title: Neander Purchase Approvals
 description: |
   Give your team one place to request and approve purchases.
 

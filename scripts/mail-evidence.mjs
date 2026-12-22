@@ -206,7 +206,7 @@ export async function captureMail(browser,payloads,origin) {
       assert.equal(payload.ConfigurationSetName,"assent-test");
       assert.equal(Html.Charset,"UTF-8");
       assert.equal(Text.Charset,"UTF-8");
-      assert.match(Text.Data,/Assent/);
+      assert.match(Text.Data,/Neander Purchase Approvals/);
       const url=Text.Data.split("\n").find(x=>x.startsWith("http"));
       assert.equal(new URL(url).origin,origin);
       await writeFile("test-results/email/"+kind+".json",JSON.stringify(payload,null,2));
