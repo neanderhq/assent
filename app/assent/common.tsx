@@ -79,7 +79,7 @@ export function Choice({id,label,value,onChange,options,placeholder,required = f
 }
 
 export function Brand() {
-  return <span className="assent-brand"><Image className="assent-mark" src="/assent-logo.png" alt="" aria-hidden="true" width={36} height={36}/><span>Neander Purchase Approvals</span></span>;
+  return <span className="assent-brand"><Image className="assent-mark" src="/product-mark.svg" alt="" aria-hidden="true" width={36} height={36}/><span>Neander Purchase Approvals</span></span>;
 }
 
 export function AuthSurface({title,description,compact,children}:{title:string;compact?:boolean;description?:string;children:ReactNode}) {
