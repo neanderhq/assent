@@ -7,7 +7,7 @@ import type { Metadata } from "next";
 import type { ReactNode } from "react";
 
 export const metadata: Metadata = {
-  title: "Assent",
+  title: "Neander Purchase Approvals",
   icons: { icon: "/product-mark.svg" },
   description: "Purchase requests, approvals and orders for your team.",
 };

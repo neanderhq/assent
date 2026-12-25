@@ -37,7 +37,7 @@ function startProbe(t, { missing, arrival = index => (index < 4 ? 1_000 : 60_000
     const role = request.headers.Authorization.slice('Bearer '.length);
     const index = people.indexOf(role) - 1;
     const message = {
-      id: 'mail' + index, subject: 'Verify your Assent email address', to: [{ address: address(role) }],
+      id: 'mail' + index, subject: 'Verify your Neander Purchase Approvals email address', to: [{ address: address(role) }],
       text: 'Verify: https://assent.example/auth/action?mode=verifyEmail&code=fictional',
       createdAt: new Date(start + arrival(index)).toISOString(),
     };

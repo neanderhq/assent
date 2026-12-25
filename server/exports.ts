@@ -23,7 +23,7 @@ export function approvalCsv(rows: Purchase[]) {
 
 export async function orderPdf(order: Order): Promise<Uint8Array<ArrayBuffer>> {
   const doc = new PDFDocument({size:"A4", margin:54, info:{
-    Title:"Purchase order " + numberLabel(order.number), Author:"Assent",
+    Title:"Purchase order " + numberLabel(order.number), Author:"Neander Purchase Approvals",
     CreationDate:new Date(order.issued_at), ModDate:new Date(order.issued_at),
   }});
   const done = new Promise<Uint8Array<ArrayBuffer>>((resolve,reject) => {

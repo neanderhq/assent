@@ -24,9 +24,9 @@ async function activate(control) {
 const work="Team design licenses";
 const quoteName="Fieldnote Studio quote.pdf";
 const review=/purchase request needs your review/;
-const verify=/Verify your Assent email address/;
+const verify=/Verify your Neander Purchase Approvals email address/;
 const invite=/You’re invited to/;
-const reset=/Reset your Assent password/;
+const reset=/Reset your Neander Purchase Approvals password/;
 const endpoint=(value)=>"/api/app"+value;
 const sha=(bytes)=>createHash("sha256").update(bytes).digest("hex");
 

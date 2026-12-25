@@ -70,7 +70,7 @@ assert.deepEqual(await (await app('/api/ready')).json(), { status: 'ready' });
 const api = '/api/app';
 const post = (path, body, headers, status) => app(api + path, { method: 'POST', body, headers, status });
 const verificationPath = '/auth/action';
-const verificationSubject = /^Verify your Assent email address$/;
+const verificationSubject = /^Verify your Neander Purchase Approvals email address$/;
 const isVerification = url => url.searchParams.get('mode') === 'verifyEmail' && url.searchParams.has('code');
 async function enroll(box) {
   const credentials = { email: box.address, password: 'Assent-cert-' + randomUUID() };

@@ -78,9 +78,9 @@ function Policy({settings,path,numbering}:{settings:Settings;path:string;numberi
           </section>
         </AttioStack></AttioCard>
       </AttioSection> :
-      <AttioSection title="Purchase order numbering" description="Choose where new purchase order numbers are assigned. Existing Assent purchase orders stay available for download.">
+      <AttioSection title="Purchase order numbering" description="Choose where new purchase order numbers are assigned. Existing Neander Purchase Approvals purchase orders stay available for download.">
         <AttioCard><Choice id="numbering-authority" label="Numbering authority" value={poAuthority} onChange={setPoAuthority}
-          options={[{value:"assent",label:"Assent · create and download PDF"},{value:"external",label:"External accounting · CSV export"}]}/></AttioCard>
+          options={[{value:"assent",label:"Neander Purchase Approvals · create and download PDF"},{value:"external",label:"External accounting · CSV export"}]}/></AttioCard>
       </AttioSection>}
       <Message error={submit.error} notice={submit.notice}/>
       <AttioInline><Button type="submit" disabled={submit.busy}>{submit.busy ? "Saving…" : numbering ? "Save numbering" : "Save approval policy"}</Button></AttioInline>

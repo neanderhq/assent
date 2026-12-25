@@ -177,7 +177,7 @@ async function verifyCredentialRecovery() {
   const resend=await response;
   assert.equal(resend.status,200);
   assert.deepEqual(await resend.json(),{verified:false,queued:true});
-  const verificationMail=await ses.mail(email,/Verify your Assent email address/);
+  const verificationMail=await ses.mail(email,/Verify your Neander Purchase Approvals email address/);
   assert.deepEqual((await outbox()).rows,[{kind:"verify",status:"accepted"}]);
   assert.equal(identity.accountLinkRequests,requestsBefore+2);
   assert.equal(ses.received.length,1);
@@ -240,7 +240,7 @@ async function verifyCredentialRecovery() {
   await db.query("update auth_limits set window_start=now()-interval '61 seconds' where key in ('mail-dispatch:total','mail-dispatch:verify')");
   await invokeMailSchedule();
   assert.equal((await secondReset()).status,"queued");
-  const registeredMail=await ses.mail(verificationRecipient,/Verify your Assent email address/);
+  const registeredMail=await ses.mail(verificationRecipient,/Verify your Neander Purchase Approvals email address/);
   await db.query("update auth_limits set attempts=0 where key='mail-dispatch:reset'");
   const competingReset=()=>fetch(origin+"/api/app/auth/forgot",{
     method:"POST",headers:{Origin:origin,"Content-Type":"application/json"},
@@ -296,7 +296,7 @@ async function verifyCredentialRecovery() {
     body:JSON.stringify({email:deferredPromotion}),
   });
   assert.equal((await fixtureAction("signup")).status,200);
-  const promotionMessage=await ses.mail(deferredPromotion,/Verify your Assent email address/);
+  const promotionMessage=await ses.mail(deferredPromotion,/Verify your Neander Purchase Approvals email address/);
   const promotionLink=promotionMessage.Content.Simple.Body.Text.Data.split(/\s+/).find(part=>part.startsWith(origin));
   await db.query("insert into auth_limits(key,window_start,attempts) values ('mail-dispatch:pending-reset',date_trunc('minute',now()),2)");
   assert.equal((await fixtureAction("forgot")).status,200);
@@ -348,11 +348,11 @@ async function verifyEnrollment(auth) {
   const session=async cookie=>(await fetch(origin+"/api/app/session",{headers:{Cookie:cookie}})).json();
   assert.equal((await session("assent_session="+oldCookie)).email,null,"Pending identities cannot use an existing app session");
 
-  await ses.mail(email,/Verify your Assent email address/);
+  await ses.mail(email,/Verify your Neander Purchase Approvals email address/);
   const resend=await accountPost("resend",{email});
   assert.equal(resend.status,200);
   assert.deepEqual(await resend.json(),{verified:false,queued:true});
-  const nextMail=await ses.mail(email,/Verify your Assent email address/,1);
+  const nextMail=await ses.mail(email,/Verify your Neander Purchase Approvals email address/,1);
   const code=fixtureMailLink(nextMail).searchParams.get("code");
   const complete=()=>accountPost("action",{mode:"verifyEmail",code,password:ownerPassword});
   assert.equal((await complete()).status,200);
@@ -374,7 +374,7 @@ async function verifyDeferredEnrollment() {
   const email="assent-deferred-enrollment@example.test";
   const password="Fictional deferred enrollment A1!";
   assert.equal((await accountPost("signup",{email})).status,200);
-  const original=await ses.mail(email,/Verify your Assent email address/);
+  const original=await ses.mail(email,/Verify your Neander Purchase Approvals email address/);
   const code=fixtureMailLink(original).searchParams.get("code");
   // Keep the verification lane full even when the check crosses a minute boundary.
   await db.query(`update auth_limits set attempts=4,window_start=date_trunc('minute',now())+interval '1 minute'
@@ -409,7 +409,7 @@ async function verifySignInOverlappingEnrollment() {
     const waiting=await Promise.race([hold.received.then(()=>true),delay(5_000,false,{ref:false})]);
     assert.ok(waiting,"Sign-in reached the provider before enrollment");
     assert.equal((await accountPost("signup",{email})).status,200);
-    const code=fixtureMailLink(await ses.mail(email,/Verify your Assent email address/)).searchParams.get("code");
+    const code=fixtureMailLink(await ses.mail(email,/Verify your Neander Purchase Approvals email address/)).searchParams.get("code");
     assert.equal((await accountPost("action",{mode:"verifyEmail",code,password})).status,200);
   } finally {
     hold.release();
@@ -446,7 +446,7 @@ async function verifyWorkspaceDuringLinkGeneration(admin,space) {
 async function verifyWorkspaceDuringEnrollmentCompletion(admin,space) {
   const email="assent-delayed-confirmation@example.test";
   assert.equal((await accountPost("signup",{email})).status,200);
-  const code=fixtureMailLink(await ses.mail(email,/Verify your Assent email address/)).searchParams.get("code");
+  const code=fixtureMailLink(await ses.mail(email,/Verify your Neander Purchase Approvals email address/)).searchParams.get("code");
   const complete=()=>accountPost("action",{mode:"verifyEmail",code,password:"Fictional confirmation A1!"});
   const hold=identity.holdNextProviderRequest("update");
   const confirmations=Array.from({length:8},complete);
@@ -502,7 +502,7 @@ async function verifyLegacyEnrollment(auth,admin,space) {
     await page.getByLabel("Work email").fill(email);
     await page.getByRole("button",{name:"Send verification email"}).click();
     await expect(page.getByRole("heading",{name:"Check your email"})).toBeVisible();
-    const fresh=fixtureMailLink(await ses.mail(email,/Verify your Assent email address/));
+    const fresh=fixtureMailLink(await ses.mail(email,/Verify your Neander Purchase Approvals email address/));
     assert.equal(fresh.searchParams.get("returnTo"),destination);
     await page.goto(fresh.href);
     await page.getByLabel("New password").fill(password);

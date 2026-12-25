@@ -23,7 +23,7 @@ function errorResponse(error: unknown) {
   if (error instanceof ZodError) return result({error:error.issues[0]?.message || "Check the information and try again."},422);
   if (error instanceof SyntaxError) return result({error:"The submitted data could not be read."},422);
   console.error("Assent operation failed:",error instanceof Error ? error.name : "Unknown");
-  return result({error:"Assent could not complete this action. Try again shortly."},503);
+  return result({error:"Neander Purchase Approvals could not complete this action. Try again shortly."},503);
 }
 
 async function actorFor(req: NextRequest) {
@@ -109,7 +109,7 @@ async function purchaseForm(req: NextRequest) {
 export async function POST(req: NextRequest, context: Context) {
   try {
     const origin = appOrigin();
-    if (req.headers.get("origin") !== origin) throw new AppError(403,"Open Assent in its own tab and try again.");
+    if (req.headers.get("origin") !== origin) throw new AppError(403,"Open Neander Purchase Approvals in its own tab and try again.");
     const [section, space, page, item, action, part, extra] = (await context.params).parts;
     if (extra || Number(req.headers.get("content-length") ?? 0) > quoteLimit + 64*1024) {
       throw new AppError(413,"The submitted data is too large.");

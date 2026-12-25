@@ -84,7 +84,7 @@ export function AccountAction({search}:{search:URLSearchParams}) {
   const valid = code && (verify || mode === "resetPassword");
   if (recover) return <AccountEntry returnTo={returnTo} invite={returnTo.startsWith("/invite/")} recoverEnrollment/>;
   return <AuthSurface title={done ? (verify ? "Email verified" : "Password changed") : verify ? "Verify your email" : "Choose a new password"}
-    description={done ? "Sign in to continue to Assent." : undefined}>
+    description={done ? "Sign in to continue to Neander Purchase Approvals." : undefined}>
     {!valid && <Message error="This account link is invalid. Request a new link."/>}
     {valid && !done && <form className="space-y-4" onSubmit={(event)=>{
       const form = dataFrom(event);
