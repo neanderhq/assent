@@ -4,6 +4,7 @@ import { mkdir, readFile, writeFile } from "node:fs/promises";
 import { expect } from "@playwright/test";
 import PDFDocument from "pdfkit";
 import { inspectUI } from "./ui-evidence.mjs";
+import { verifyReviewerRoles } from "./reviewer-role-evidence.mjs";
 
 const people={
   admin:{email:"mina@assent.example",name:"Mina Sol",role:"Admin"},
@@ -267,6 +268,7 @@ export async function approvalJourney({browser,origin,ses,db,restart,invokeMailS
     await activate(employee.getByRole("button",{name:"Submit for approval"}));
     await expect(employee.getByRole("heading",{name:work})).toBeVisible();
     await expect(employee.getByText("Routing rule · Department manager for Design",{exact:true})).toBeVisible();
+    await expect(employee.getByText(people.manager.name+" · Department manager",{exact:true})).toBeVisible();
     mark(employee,false,{name:"Submit a purchase and attach a private quote",start:intakeStart});
     const request=pathOf(employee);
     assert.ok(request.startsWith(workspace+"/requests/"));
@@ -387,12 +389,15 @@ export async function approvalJourney({browser,origin,ses,db,restart,invokeMailS
     await enterRequest(employee,{title:"New studio router",vendor:"=HYPERLINK(\"https://example.test\")",amount:"30",category:"Hardware"});
     await activate(employee.getByRole("button",{name:"Submit for approval"}));
     await expect(employee.getByText("Routing rule · Hardware is reviewed by finance",{exact:true})).toBeVisible();
+    await expect(employee.getByText(people.finance.name+" · Finance reviewer",{exact:true})).toBeVisible();
     const external=pathOf(employee);
     await openFromMail(finance,await ses.mail(people.finance.email,review,1),origin);
     await decide(finance,"approved");
     await expect(finance.getByText(/Your accounting system owns PO numbers/)).toBeVisible();
     assert.equal((await post(finance,external+"/po",origin,{revision:1})).status(),409);
     assert.match(await (await finance.request.get(endpoint(workspace+"/commitments/csv"))).text(),/"'=HYPERLINK/);
+
+    await verifyReviewerRoles({db,origin,workspace,employee,manager,finance,admin,outsider,people});
 
     await restart();
     const restartStart=mark(finance,true);

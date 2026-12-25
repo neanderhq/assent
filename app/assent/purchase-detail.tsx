@@ -16,6 +16,12 @@ import { api, dataFrom, formatAmount, formatDate, Message, RetryState, useLoad, 
 export const statusLabel = {pending:"Awaiting approval",approved:"Approved",rejected:"Rejected"} as const;
 export const poLabel = (value:number) => "PO-" + String(value).padStart(6,"0");
 
+function assignedReviewer(purchase:Purchase) {
+  const role = purchase.reviewer_role === "finance" ? "Finance reviewer"
+    : purchase.reviewer_role === "manager" ? "Department manager" : null;
+  return purchase.reviewer_name + (role ? " · " + role : "");
+}
+
 function Status({status}:{status:Purchase["status"]}) {
   const variant = status==="rejected" ? "destructive" : status==="approved" ? "secondary" : "outline";
   return <Badge variant={variant}>{statusLabel[status]}</Badge>;
@@ -87,7 +93,7 @@ function RevisionActivity({history,apiPath}:{history:Purchase[];apiPath:string})
         <AttioStack gap={2}>
           <AttioInline justify="between"><h3 className="font-semibold">Revision {item.revision}</h3><Status status={item.status}/></AttioInline>
           <p className="assent-text">{item.vendor} · {formatAmount(item.amount_minor,item.currency)}</p>
-          <p className="text-muted-foreground">Submitted {formatDate(item.submitted_at)} · Assigned to {item.reviewer_name}</p>
+          <p className="text-muted-foreground">Submitted {formatDate(item.submitted_at)} · Assigned to {assignedReviewer(item)}</p>
           {item.decided_at && <p className="assent-text">{statusLabel[item.status]} by {item.decision_by} · {formatDate(item.decided_at)}</p>}
           {item.decision_reason && <p className="whitespace-pre-wrap assent-text">{item.decision_reason}</p>}
           {item.quote_name && <a className="assent-text underline" href={apiPath+"/quote/"+item.revision}>Download revision {item.revision} quote</a>}
@@ -107,7 +113,7 @@ export function PurchaseDetail({path,details,member,poAuthority}:{
   const canRevise = r.requester_id === member.id && !r.po_number;
   const facts = [
     ["Vendor",r.vendor],["Amount",formatAmount(r.amount_minor,r.currency)],["Requested by",r.requester_name],
-    ["Department or cost center",r.department],["Category",r.category],["Assigned reviewer",r.reviewer_name],
+    ["Department or cost center",r.department],["Category",r.category],["Assigned reviewer",assignedReviewer(r)],
   ];
   return <AttioStack gap={5}>
     <AttioInline justify="between">

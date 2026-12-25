@@ -13,13 +13,13 @@ import { inWorkspace, membership, requireRole, type Actor, type Member, type Wor
 export type Purchase = {
   id: string; requester_id: string; requester_name: string; revision: number; title: string;
   vendor: string; amount_minor: string; currency: string; department: string; category: string;
-  reason: string; reviewer_id: string; reviewer_name: string; route_reason: string;
+  reason: string; reviewer_id: string; reviewer_name: string; reviewer_role: "manager" | "finance" | null; route_reason: string;
   status: "pending" | "approved" | "rejected"; quote_name: string | null;
   submitted_at: string; decided_at: string | null; decision_by: string | null; decision_reason: string | null;
   po_number: number | null; updated_at: string;
 };
 
-const fields = "r.id,r.requester_id,requester.name as requester_name,v.revision,v.title,v.vendor,v.amount_minor,v.currency,v.department,v.category,v.reason,v.reviewer_id,reviewer.name as reviewer_name,v.route_reason,coalesce(d.outcome,'pending') as status,v.quote_name,v.submitted_at,d.decided_at,d.actor_name as decision_by,d.reason as decision_reason,p.number as po_number,r.updated_at";
+const fields = "r.id,r.requester_id,requester.name as requester_name,v.revision,v.title,v.vendor,v.amount_minor,v.currency,v.department,v.category,v.reason,v.reviewer_id,reviewer.name as reviewer_name,v.reviewer_role,v.route_reason,coalesce(d.outcome,'pending') as status,v.quote_name,v.submitted_at,d.decided_at,d.actor_name as decision_by,d.reason as decision_reason,p.number as po_number,r.updated_at";
 const joins = " from requests r join request_revisions v on v.request_id=r.id join members requester on requester.id=r.requester_id join members reviewer on reviewer.id=v.reviewer_id left join decisions d on d.request_id=r.id and d.revision=v.revision left join purchase_orders p on p.request_id=r.id and p.revision=v.revision ";
 const visible = "($2='admin' or r.requester_id=$3 or v.reviewer_id=$3 or ($2='finance' and d.outcome='approved'))";
 
@@ -91,8 +91,8 @@ async function insertRevision(db: PoolClient, workspace: Workspace, member: Memb
   const {reviewer,reason} = await reviewRoute(db,workspace,member,input,amount);
   const quote = file ? await saveQuote(workspace.id,file) : previous;
   await db.query(
-    "insert into request_revisions(request_id,revision,title,vendor,amount_minor,currency,department,category,reason,quote_key,quote_name,quote_type,reviewer_id,route_reason) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14)",
-    [id,revision,input.title,input.vendor,amount,input.currency,input.department,input.category,input.reason,quote?.key ?? null,quote?.name ?? null,quote?.type ?? null,reviewer.id,reason],
+    "insert into request_revisions(request_id,revision,title,vendor,amount_minor,currency,department,category,reason,quote_key,quote_name,quote_type,reviewer_id,route_reason,reviewer_role) values($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15)",
+    [id,revision,input.title,input.vendor,amount,input.currency,input.department,input.category,input.reason,quote?.key ?? null,quote?.name ?? null,quote?.type ?? null,reviewer.id,reason,reviewer.role],
   );
   const link = appOrigin() + "/workspaces/" + workspace.id + "/requests/" + id;
   await queueMail(db, {

@@ -10,6 +10,7 @@ import { chromium, expect } from "@playwright/test";
 import pg from "pg";
 import { assertStartupReadiness,freePort,waitReady } from "./test-server.mjs";
 import { approvalJourney } from "./approval-journey.mjs";
+import { verifyReviewerRoleMigration } from "./reviewer-role-evidence.mjs";
 import { authFixture,authProject,newFixtureTenant,seedFixtureIdentities } from "./firebase-fixture.mjs";
 import { captureMail,exerciseQueue } from "./mail-evidence.mjs";
 import { storageFixture } from "./gcs-fixture.mjs";
@@ -529,6 +530,7 @@ try {
     "--env","POSTGRES_DB=assent","postgres:16-alpine"]);
   db=new pg.Pool({connectionString:databaseUrl("127.0.0.1",hostPg),connectionTimeoutMillis:1000});
   await until(()=>db.query("select 1"),"Postgres failed to start.");
+  await verifyReviewerRoleMigration(db);
   assert.equal((await db.query("select to_regclass('public.workspaces') as name")).rows[0].name,null);
   const gcs=startContainer("storage",["--publish","127.0.0.1::4443","fsouza/fake-gcs-server:1.54.0","-scheme","http","-backend","memory"]);
   gcsPort=docker("port",gcs,"4443/tcp").split(":").at(-1);
