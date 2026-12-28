@@ -69,7 +69,7 @@ function workspaceFixture(t, { afterReadMembership, onLockWait, reviewJobs = [] 
     finance_categories: [], finance_thresholds: {}, department_reviewers: { operations: reviewer.uid },
   };
   const approved = {
-    requester_id: requester.uid, reviewer_id: finance.uid, revision: 2, status: "approved", po_number: null,
+    requester_id: requester.uid, reviewer_id: finance.uid, reviewer_role: null, revision: 2, status: "approved", po_number: null,
   };
   const revised = { ...approved, reviewer_id: reviewer.uid, revision: 3, status: "pending" };
   let revisions = [approved];
@@ -180,7 +180,7 @@ function workspaceFixture(t, { afterReadMembership, onLockWait, reviewJobs = [] 
         }
         if (sql.startsWith("insert into request_revisions")) {
           assert.equal(parameters[0], request);
-          transaction.insertedRevision = { ...revised, revision: parameters[1], reviewer_id: parameters[12] };
+          transaction.insertedRevision = { ...revised, revision: parameters[1], reviewer_id: parameters[12], route_reason: parameters[13], reviewer_role: parameters[14] };
           return {};
         }
         if (sql.startsWith("update requests set current_revision")) {
@@ -305,6 +305,29 @@ test("concurrent issuance and revision preserve the approved revision and one or
   assert.equal(space.next_po, 2);
 });
 
+test("revisions snapshot Finance capacity for threshold, category and fallback routes", async (t) => {
+  for (const [route, overrides, reason] of [
+    ["threshold", { amount: "6000" }, "At or above the USD 5000.00 finance threshold"],
+    ["category", { category: "Hardware" }, "Hardware is reviewed by finance"],
+    ["fallback", { department: "Unmapped" }, "Default finance review"],
+  ]) await t.test(route, async (t) => {
+    mockEnvironment(t, { ASSENT_OUTBOX_SECRET: outboxSecret });
+    const { space } = workspaceFixture(t);
+    space.finance_reviewer = finance.uid;
+    space.finance_thresholds = { USD: 500000 };
+    space.finance_categories = ["Hardware"];
+    await revisePurchase(workspace, request, requester, 2, {
+      title: "Corrected purchase", vendor: "Vendor", amount: "10.00", currency: "USD",
+      department: "Operations", category: "Software", reason: "Updated quote", ...overrides,
+    });
+    const { current, history } = await purchaseDetails(workspace, request, requester);
+    assert.equal(current.reviewer_id, finance.uid);
+    assert.equal(current.reviewer_role, "finance");
+    assert.equal(current.route_reason, reason);
+    assert.equal(history[1].reviewer_role, null);
+  });
+});
+
 test("a successful revision clears older review payloads and keeps the new notification queued", async (t) => {
   mockEnvironment(t, { ASSENT_OUTBOX_SECRET: outboxSecret });
   const related = { workspaceId: workspace, kind: "review", relatedId: request };
@@ -319,7 +342,10 @@ test("a successful revision clears older review payloads and keeps the new notif
     department: "Operations", category: "Supplies", reason: "Updated quote",
   }), { id: request, revision: 3 });
 
-  assert.equal((await purchaseDetails(workspace, request, requester)).current.revision, 3);
+  const { current, history } = await purchaseDetails(workspace, request, requester);
+  assert.equal(current.revision, 3);
+  assert.equal(current.reviewer_role, "manager");
+  assert.equal(history[1].reviewer_role, null, "a legacy revision must not inherit the new assignment role");
   assert.equal(reviewJobs.length, 3);
   assert.deepEqual(reviewJobs.slice(0, 2), [
     { ...related, revision: 1, status: "obsolete", payload: null },
