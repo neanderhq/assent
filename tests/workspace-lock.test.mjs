@@ -433,7 +433,7 @@ test("concurrent drains skip newly accepted invitations and a later drain clears
   await queueFixtureMail(jobs, "invite", "open-invite");
   const [queued, retry, open] = jobs;
   const acceptedInvites = new Set();
-  const inviteEligibility = /job\.kind<>'invite' or exists\s*\(\s*select 1 from invites i where i\.id=job\.related_id and i\.accepted_at is null and i\.revoked_at is null/;
+  const inviteEligibility = /job\.kind<>'invite' or exists\s*\(\s*select 1 from invites i where i\.id=job\.related_id and i\.accepted_at is null and i\.revoked_at is null and i\.expires_at>now\(\)/;
   const cleanup = Promise.withResolvers();
   let cleanups = 0;
   let claims = 0;

@@ -15,6 +15,29 @@ export function isAccountMailDispatch(request: Request) {
   return timingSafeEqual(Buffer.from(supplied.slice(7)), Buffer.from(token));
 }
 
+const everyMinute = Symbol.for("neander.preview.everyMinute");
+type LocalScheduler = { [everyMinute]?: (name: string, run: () => Promise<void>) => boolean };
+let warned = false;
+
+function ensureLocalWorker(token: string | null) {
+  const register = (process as NodeJS.Process & LocalScheduler)[everyMinute];
+  const { AWS_REGION, NEANDER_EMAIL_FROM, AWS_SES_CONFIGURATION_SET } = process.env;
+  if (token && AWS_REGION && NEANDER_EMAIL_FROM && AWS_SES_CONFIGURATION_SET &&
+      register?.("assent-account-mail", async () => {
+        // Keep the bearer in process, even if the preview port is reassigned.
+        const { handleAccountMail } = await import("./account-mail-handler");
+        const response = await handleAccountMail(new Request("http://localhost/api/jobs/account-mail", {
+          method: "POST", headers: { authorization: "Bearer " + token },
+        }));
+        if (!response.ok) throw new Error("Local mail dispatch failed");
+      })) return true;
+  if (!warned) {
+    console.error("Assent local mail worker unavailable. Check managed email, scheduling and outbox secret bindings, then update and restart Neander Preview.");
+    warned = true;
+  }
+  return false;
+}
+
 let reconciledUntil = 0;
 let reconciling: Promise<boolean> | undefined;
 
@@ -23,6 +46,10 @@ export function ensureAccountMailSchedule() {
   if (Date.now() < reconciledUntil) return true;
   const { AWS_REGION, AWS_SCHEDULER_GROUP, AWS_SCHEDULER_EXECUTION_ROLE_ARN, ASSENT_ACCOUNT_MAIL_ARN } = process.env;
   const token = authorization();
+  if (process.env.NEANDER_PREVIEW_LOCAL_SCHEDULING === "1" ||
+      (process.env.NEANDER_PREVIEW_SHARED_SCHEDULING === "1" && process.env.APP_ORIGIN?.startsWith("http://"))) {
+    return ensureLocalWorker(token);
+  }
   if (!AWS_REGION || !AWS_SCHEDULER_GROUP || !AWS_SCHEDULER_EXECUTION_ROLE_ARN || !ASSENT_ACCOUNT_MAIL_ARN || !token) return;
   const client = new SchedulerClient({ region: AWS_REGION, maxAttempts: 1 });
   const schedule = {
@@ -55,8 +82,11 @@ export function ensureAccountMailSchedule() {
     }
     reconciledUntil = Date.now() + 60_000;
     return true;
-  })().catch(() => {
-    console.error("Assent account mail schedule could not be reconciled.");
+  })().catch((error: unknown) => {
+    const name = error instanceof Error ? error.name : "";
+    const reason = ["CredentialsProviderError", "AccessDeniedException", "ResourceNotFoundException",
+      "TimeoutError", "AbortError", "SchedulerRequestError", "ValidationException"].includes(name) ? name : "provider error";
+    console.error("Assent account mail schedule could not be reconciled. Check managed scheduling and credentials.", reason);
     return false;
   })
     .finally(() => { client.destroy(); reconciling = undefined; });

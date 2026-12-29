@@ -23,6 +23,8 @@ The [Drizzle migration](drizzle/0000_assent.sql) defines workspaces, memberships
 
 The mail scheduler registers at startup and checks once a minute for queued account and workspace messages. Verification mail has its own cap, with capacity held for password resets and workspace mail. Deferred invitations stay queued while their links remain valid.
 
+Managed desktop previews run the authenticated handler in process at startup and one minute after each sweep. No cloud callback or public tunnel is needed. Stopping the preview pauses processing. Restarting drains eligible overdue messages. If readiness reports a missing local worker, update Neander, check the email, scheduling and outbox secret bindings and restart the preview. HTTPS deployments continue to use EventBridge and Lambda.
+
 ## Development and verification
 
 Use Node **24.22.3** and pnpm **11.18.0** from [the runtime pin](mise.toml).

@@ -70,7 +70,7 @@ const eligibleMail = `
       and m.active and m.email=job.recipient
       and not exists (select 1 from decisions d where d.request_id=r.id and d.revision=r.current_revision)
   )) and (job.kind<>'invite' or exists (
-    select 1 from invites i where i.id=job.related_id and i.accepted_at is null and i.revoked_at is null
+    select 1 from invites i where i.id=job.related_id and i.accepted_at is null and i.revoked_at is null and i.expires_at>now()
   ))`;
 
 type MailJob = {
