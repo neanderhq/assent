@@ -17,7 +17,7 @@ export async function dependenciesReady() {
         and to_regclass('public.account_enrollment_links') is not null
       ) as ready`,
       values: [version],
-      query_timeout: 2_000,
+      query_timeout: 10_000,
     };
     const { rows: [state] } = await database().query<{ready: boolean}>(probe);
     if(state?.ready !== true)return false;

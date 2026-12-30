@@ -11,7 +11,7 @@ origin, = sys.argv[1:]
 
 def get(route):
     try:
-        response = urlopen(origin.rstrip("/") + route, timeout=10)
+        response = urlopen(origin.rstrip("/") + route, timeout=30)
     except HTTPError as error:
         response = error
     with response:

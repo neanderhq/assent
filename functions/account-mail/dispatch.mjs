@@ -5,7 +5,9 @@ export async function handler(event) {
   }
   const response = await fetch(new URL("/api/jobs/account-mail", origin), {
     method: "POST", headers: { Authorization: "Bearer " + event.token },
-    redirect: "error", signal: AbortSignal.timeout(25_000),
+    // Allow the recovery lookup, one-minute claim window and a final in-flight
+    // send to finish before the callback stops waiting.
+    redirect: "error", signal: AbortSignal.timeout(150_000),
   });
   if (!response.ok) throw new Error("Neander Purchase Approvals account mail returned HTTP " + response.status);
 }

@@ -37,7 +37,7 @@ export async function accountActionCode(purpose: "verify" | "reset", email: stri
     const headers = new Headers({ authorization: `Bearer ${key}`, "Content-Type": "application/json" });
     const response = await fetch(url, {
       method: "POST", headers, body: JSON.stringify({purpose, email}),
-      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(25_000),
+      redirect: "error", cache: "no-store", signal: AbortSignal.timeout(90_000),
     });
     if (!response.ok) throw invalid();
     const value: {status?: string; code?: unknown} = await response.json();

@@ -22,7 +22,7 @@ for (const box of [inbox, reviewerBox, ...signupBoxes]) assert.ok(box.address &&
 async function app(path, { method = 'GET', body, status = 200, headers = {} } = {}) {
   const json = body !== undefined && typeof body !== 'string' && !(body instanceof FormData);
   const response = await fetch(new URL(path, origin), {
-    method, redirect: 'error', signal: AbortSignal.timeout(25_000),
+    method, redirect: 'error', signal: AbortSignal.timeout(180_000),
     headers: { Origin: origin.origin, ...(json ? { 'Content-Type': 'application/json' } : {}), ...headers },
     body: json ? JSON.stringify(body) : body,
   });
@@ -32,7 +32,7 @@ async function app(path, { method = 'GET', body, status = 200, headers = {} } = 
 
 async function mail(path, token) {
   const response = await fetch(new URL(path, 'https://api.mail.tm'), {
-    redirect: 'error', signal: AbortSignal.timeout(15_000), headers: { Authorization: 'Bearer ' + token },
+    redirect: 'error', signal: AbortSignal.timeout(30_000), headers: { Authorization: 'Bearer ' + token },
   });
   assert.equal(response.status, 200, `GET ${path} at the staging inbox`);
   return response.json();

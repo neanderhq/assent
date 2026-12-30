@@ -31,7 +31,7 @@ async function provider(method: string, input: Record<string, unknown>) {
   try {
     response = await fetch(host + "/v1/accounts:" + method + "?key=" + encodeURIComponent(apiKey), {
       method:"POST", headers:{"Content-Type":"application/json"},
-      body:JSON.stringify({...input,tenantId}), signal:AbortSignal.timeout(10_000), cache:"no-store",
+      body:JSON.stringify({...input,tenantId}), signal:AbortSignal.timeout(30_000), cache:"no-store",
     });
   } catch {
     throw new AppError(503, "Managed sign-in is temporarily unavailable.");
@@ -247,7 +247,7 @@ export async function reconcileRecoveryPriority() {
   const addresses = [...new Set(rows.map(row=>row.recipient))];
   const result = await Promise.race([
     tenant().getUsers(addresses.map(email=>({email}))),
-    delay(2_500, undefined, {ref:false}),
+    delay(10_000, undefined, {ref:false}),
   ]);
   if (!result) return;
   const verified = result.users.filter(user=>user.emailVerified&&!user.disabled).map(user=>user.email?.toLowerCase()).filter(Boolean);

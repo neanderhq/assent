@@ -34,13 +34,15 @@ export function ensureAccountMailSchedule() {
     },
   };
   reconciling = (async () => {
-    const options = { abortSignal: AbortSignal.timeout(4_000) };
-    const lookup = () => client.send(new GetScheduleCommand({ Name: schedule.Name, GroupName: schedule.GroupName }), options)
+    // The managed preview helper allows 90 seconds per operation. A lookup must
+    // not consume the deadline needed by a subsequent create or update.
+    const options = () => ({ abortSignal: AbortSignal.timeout(90_000) });
+    const lookup = () => client.send(new GetScheduleCommand({ Name: schedule.Name, GroupName: schedule.GroupName }), options())
       .catch(error => { if (error?.name === "ResourceNotFoundException") return null; throw error; });
     let current = await lookup();
     if (!current) {
       try {
-        await client.send(new CreateScheduleCommand(schedule), options);
+        await client.send(new CreateScheduleCommand(schedule), options());
       } catch (error) {
         if ((error as { name?: string }).name !== "ConflictException") throw error;
         current = await lookup();
@@ -51,7 +53,7 @@ export function ensureAccountMailSchedule() {
       current.FlexibleTimeWindow?.Mode !== schedule.FlexibleTimeWindow.Mode ||
       current.Target?.Arn !== schedule.Target.Arn || current.Target?.RoleArn !== schedule.Target.RoleArn ||
       current.Target?.Input !== schedule.Target.Input || current.Target?.RetryPolicy?.MaximumRetryAttempts !== 0)) {
-      await client.send(new UpdateScheduleCommand(schedule), options);
+      await client.send(new UpdateScheduleCommand(schedule), options());
     }
     reconciledUntil = Date.now() + 60_000;
     return true;
