@@ -5,6 +5,7 @@ import { setTimeout as delay } from "node:timers/promises";
 import type { PoolClient } from "pg";
 import { accountActionCode } from "./account-links";
 import { appOrigin, publicAuthConfig } from "./config";
+import { checkCredentials, credentialSource } from "./credential-limits";
 import { database, enrollmentDatabase, transaction } from "./db";
 import { AppError } from "./errors";
 import { queueMail } from "./mail";
@@ -57,8 +58,8 @@ function accountDigest(value: string) {
   return createHash("sha256").update(value).digest("hex");
 }
 
-async function limit(kind: string, email: string, max: number) {
-  const key = kind + ":" + accountDigest(email);
+async function limit(kind: string, subject: string, max: number) {
+  const key = kind + ":" + accountDigest(subject);
   const {rows:[count]} = await database().query<{attempts:number}>(
     "insert into auth_limits (key,attempts) values ($1,1) on conflict(key) do update set attempts=case when auth_limits.window_start<now()-interval '15 minutes' then 1 else auth_limits.attempts+1 end,window_start=case when auth_limits.window_start<now()-interval '15 minutes' then now() else auth_limits.window_start end returning attempts",
     [key],
@@ -182,15 +183,19 @@ export async function requestEnrollment(email: string, returnTo?: string) {
 
 const pendingEnrollment = {verified:false as const};
 
-export async function authenticate(email: string, password: string) {
-  if (!await limit("credentials",email,12)) throw new AppError(429,"Too many attempts. Try again in 15 minutes.");
-  // Use the database clock and keep its precision when comparing against completion.
-  const {rows:[attempt]} = await database().query<{started_at:string;pending_users:string[]}>(
-    `select statement_timestamp()::text as started_at,
-       array(select user_id from account_enrollments where email=$1 and completed_at is null) as pending_users`,
-    [email],
-  );
-  const {idToken} = await provider("signInWithPassword",{email,password,returnSecureToken:true});
+export async function authenticate(email: string, password: string, headers: Headers) {
+  const admission = await checkCredentials(credentialSource(headers),email,limit,async () => {
+    // Use the database clock and keep its precision when comparing against completion.
+    const {rows:[attempt]} = await database().query<{started_at:string;pending_users:string[]}>(
+      `select statement_timestamp()::text as started_at,
+         array(select user_id from account_enrollments where email=$1 and completed_at is null) as pending_users`,
+      [email],
+    );
+    const {idToken} = await provider("signInWithPassword",{email,password,returnSecureToken:true});
+    return {attempt,idToken};
+  });
+  if (!admission) throw new AppError(429,"Too many attempts. Try again in 15 minutes.");
+  const {attempt,idToken} = admission;
   if (!idToken) throw new AppError(503,"Managed sign-in returned no session.");
   const client = tenant();
   const token = await client.verifyIdToken(idToken);
