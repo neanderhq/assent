@@ -48,7 +48,7 @@ The protected `main` branch requires the starter’s `policy`, `app` and `produc
 
 The [template manifest](.neander/template.yaml) declares the catalog copy, gallery, verifier and seed commands. Publisher onboarding uses repository `neanderhq/assent`, template ID `assent`, Node `24.22.3` and its `postgres` database profile.
 
-To run the pinned checker using an existing authenticated checkout of `neanderhq/neander_backend`, set `NEANDER_BACKEND_CHECKOUT` to its path. Run from the Assent repository with `uv` available.
+To run the pinned checker using an existing authenticated checkout of `neanderhq/neander_backend`, set `NEANDER_BACKEND_CHECKOUT` to its path. Run from the Neander Purchase Approvals repository with `uv` available.
 
 ```sh
 (
