@@ -12,7 +12,7 @@ function createPool(max: number, applicationName?: string) {
     max,
     application_name: applicationName,
     idleTimeoutMillis: 15_000,
-    connectionTimeoutMillis: 5_000,
+    connectionTimeoutMillis: 30_000,
   });
 }
 

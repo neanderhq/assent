@@ -96,7 +96,9 @@ function reportOutcome(job: Pick<MailJob, "kind" | "related_id">, status: string
 
 // Null targets account mail. An omitted workspace targets due mail across workspaces.
 export async function dispatchMail(workspace: string | null | undefined, dedupeKey?: string, limit = 12, scheduled = false) {
-  const deadline = Date.now() + 20_000;
+  // Stop claiming after a minute. Each claimed send gets its own minute below,
+  // still below the three-minute interrupted-send threshold.
+  const deadline = Date.now() + 60_000;
   const db = database();
   const sender = process.env.NEANDER_EMAIL_FROM;
   const configuration = process.env.AWS_SES_CONFIGURATION_SET;
@@ -196,7 +198,7 @@ export async function dispatchMail(workspace: string | null | undefined, dedupeK
           Destination: { ToAddresses: [job.recipient] }, EmailTags: [{ Name: "assent_job", Value: job.id }],
           Content: { Simple: { Subject: { Charset: "UTF-8", Data: content.subject },
             Body: { Html: { Charset: "UTF-8", Data: content.html }, Text: { Charset: "UTF-8", Data: content.text } } } },
-        }), { abortSignal: AbortSignal.timeout(Math.max(1, deadline - Date.now())) });
+        }), { abortSignal: AbortSignal.timeout(60_000) });
         messageId = result.MessageId;
       } catch (error) {
         const code = messageText(error);
